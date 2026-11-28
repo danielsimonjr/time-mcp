@@ -57,4 +57,4 @@ try {
   rmSync(scratch, { recursive: true, force: true });
 }
 
-if (process.exitCode === 0) console.log(`bundle content: ${expected.length} committed files match a fresh build`);
+if (!process.exitCode) console.log(`bundle content: ${expected.length} committed files match a fresh build`);
