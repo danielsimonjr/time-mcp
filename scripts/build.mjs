@@ -9,12 +9,22 @@
 // `define` substitutes the identifier at build time, so package.json is the only
 // place a version is written.
 import { build } from 'esbuild';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+
+// The committed bundles. check-bundle-content.mjs reads this same list.
+export const BUNDLES = [
+  { entry: 'src/index.ts', file: 'index.mjs' },
+  // version.ts reads __PKG_VERSION__ when bundled; inject from package.json.
+  { entry: 'src/notify-hook.ts', file: 'notify-hook.mjs' },
+];
+
+// The one default output folder. A caller passes another folder to build elsewhere.
+export const DEFAULT_OUT_DIR = resolve(root, 'plugin/bundle');
 
 const common = {
   bundle: true,
@@ -25,10 +35,17 @@ const common = {
   absWorkingDir: root,
 };
 
-await Promise.all([
-  build({ ...common, entryPoints: ['src/index.ts'], outfile: 'plugin/bundle/index.mjs' }),
-  // version.ts reads __PKG_VERSION__ when bundled; inject from package.json.
-  build({ ...common, entryPoints: ['src/notify-hook.ts'], outfile: 'plugin/bundle/notify-hook.mjs' }),
-]);
+export async function buildBundles(outDir = DEFAULT_OUT_DIR) {
+  mkdirSync(outDir, { recursive: true });
+  await Promise.all(
+    BUNDLES.map(({ entry, file }) =>
+      build({ ...common, entryPoints: [entry], outfile: resolve(outDir, file) }),
+    ),
+  );
+}
 
-console.log(`bundled time-mcp ${pkg.version}`);
+// Run as a script (`bun scripts/build.mjs`), not when imported by the check.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await buildBundles();
+  console.log(`bundled time-mcp ${pkg.version}`);
+}
