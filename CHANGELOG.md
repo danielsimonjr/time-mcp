@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- **CI job names no longer carry the Bun version.** The `build` job in `.github/workflows/ci.yml` now has the explicit name `build (${{ matrix.os }})`, so a Bun bump no longer renames the required checks. The required names are `build (ubuntu-latest)` and `build (windows-latest)`.
+
 - **The bundle content check runs on every CI OS.** The `Committed bundles match a fresh build` step in `.github/workflows/ci.yml` no longer gates on `windows-latest`, so the Ubuntu leg also compares the committed bundles with a fresh build.
 - **CI now proves the committed plugin bundles equal a fresh build.** `bun run check:bundle-content`
   builds both bundles into a temporary folder and compares bytes with `plugin/bundle/`. It exits 1 and
