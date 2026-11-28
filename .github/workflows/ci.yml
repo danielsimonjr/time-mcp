@@ -51,9 +51,8 @@ jobs:
       - run: bun run test
       - run: bun run build
 
-      # Windows only: equal bundle bytes were measured on Windows; Ubuntu equality is not yet shown.
+      # The check runs on every OS of the matrix.
       - name: Committed bundles match a fresh build
-        if: matrix.os == 'windows-latest'
         run: bun run check:bundle-content
 
       - name: Node runtime smoke (the shipped artifact must load under Node)

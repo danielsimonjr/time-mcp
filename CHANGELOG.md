@@ -7,10 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- **The bundle content check runs on every CI OS.** The `Committed bundles match a fresh build` step in `.github/workflows/ci.yml` no longer gates on `windows-latest`, so the Ubuntu leg also compares the committed bundles with a fresh build.
 - **CI now proves the committed plugin bundles equal a fresh build.** `bun run check:bundle-content`
   builds both bundles into a temporary folder and compares bytes with `plugin/bundle/`. It exits 1 and
-  names the first differing byte on any mismatch. The Windows CI job runs it; Ubuntu does not yet, because
-  equal bytes on Ubuntu were not measured. `plugin/bundle/**` is marked `-text` in `.gitattributes`, so a
+  names the first differing byte on any mismatch. The CI job runs it on every OS. `plugin/bundle/**` is marked `-text` in `.gitattributes`, so a
   Windows `core.autocrlf` checkout cannot write CRLF into the bundles and fail the byte check.
 
 ## 2026-10-01
