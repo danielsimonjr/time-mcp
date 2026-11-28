@@ -13,6 +13,7 @@
   "scripts": {
     "build": "tsc",
     "bundle": "bun scripts/build.mjs",
+    "check:bundle-content": "bun scripts/check-bundle-content.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src tests",
     "test": "bun test",

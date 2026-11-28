@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- **CI now proves the committed plugin bundles equal a fresh build.** `bun run check:bundle-content`
+  builds both bundles into a temporary folder and compares bytes with `plugin/bundle/`. It exits 1 and
+  names the first differing byte on any mismatch. The Windows CI job runs it; Ubuntu does not yet, because
+  equal bytes on Ubuntu were not measured. `plugin/bundle/**` is marked `-text` in `.gitattributes`, so a
+  Windows `core.autocrlf` checkout cannot write CRLF into the bundles and fail the byte check.
+
 ## 2026-10-01
 
 - **Removed the dead root `npm` Dependabot entry.** No dependency-update ecosystem works on a
