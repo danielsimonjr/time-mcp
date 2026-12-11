@@ -61,7 +61,7 @@ describe("commit by revision", () => {
     const onDisk = JSON.parse(readFileSync(join(tmp, "state.json"), "utf8"));
     expect(Object.keys(onDisk.timers).sort()).toEqual(["new00001", "old00001"]);
     expect(onDisk.revision.n).toBe(1);
-    expect(names()).toEqual(["state.json", "state.r1.json"]);
+    expect(names()).toEqual(["state.json", "state.r1.claim", "state.r1.json"]);
   });
 
   it("a writer that loses the number reads again and applies its change on top", async () => {

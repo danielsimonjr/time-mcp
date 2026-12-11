@@ -65,10 +65,12 @@ parsing.
   accented labels round-trip cleanly.
 - **Changes by revision, no lock.** Each change is a new file
   `state.r<N>.json`; the highest `N` that parses is the state.
-  A writer reads revision `N`, writes the new content to its own temporary file,
-  closes it, and links it to the name of revision `N+1`.
-  The link fails when the name exists, so one writer takes each number, and a
-  revision name appears only with its complete content.
+  A writer reads revision `N`, writes the new content to its own temporary file
+  and closes it. It then claims number `N+1` with an exclusive create of
+  `state.r<N+1>.claim`, so one writer takes each number. It links the file to
+  the revision name, or renames a complete copy where hard links do not work
+  (FAT, exFAT, some shares), so a revision name appears only with its complete
+  content and the two ways never meet on one number.
   A writer that loses reads the new state and applies its change again.
   Every revision names its parent by a random id, so a writer that takes a
   number freed by the removal of old revisions sees that the next revision does
@@ -76,10 +78,8 @@ parsing.
   Removal keeps 4 revisions below the highest and waits for a writer that still
   runs (for at most 64 revisions and 2 minutes, so a reused process id cannot
   stop it for ever).
-  Without hard links (FAT, exFAT, some shares) a writer first claims the number
-  with an exclusive create of `state.r<N>.claim`, then renames a complete file
-  to the revision name; a claim of a dead process, or older than 10 s, is
-  skipped and the writer takes the next number.
+  A claim without a revision whose process is gone, or that is older than
+  10 s, is skipped and the writer takes the next number.
   A killed writer therefore blocks nobody, and no clock or lease decides safety.
   The design assumes atomic links, exclusive creates and renames, a local file
   system, and that all writers run on one computer.

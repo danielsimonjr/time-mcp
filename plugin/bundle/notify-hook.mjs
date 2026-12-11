@@ -298,23 +298,22 @@ function commit(dir, base, body, foreignText, deadline) {
   try {
     writeNew(tmp, textFor(n2), durable());
     pausePoint("temp");
-    if (linksHere(dir)) {
-      taken = claimByLink(tmp, revPath(dir, n2));
-    } else {
-      const m = claimByRename(dir, n2);
-      if (m !== null) {
-        n2 = m;
-        claimed = m;
-        const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
-        try {
-          writeNew(copy, textFor(n2), durable());
-          pausePoint("claimed");
-          renameRetry(copy, revPath(dir, n2));
-        } finally {
-          removeQuietly(copy);
-        }
+    const m = claimByRename(dir, n2);
+    if (m === null) return false;
+    claimed = m;
+    const links = linksHere(dir);
+    const copy = links && m === n2 ? null : tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
+    n2 = m;
+    try {
+      if (copy) writeNew(copy, textFor(n2), durable());
+      pausePoint("claimed");
+      if (links) taken = claimByLink(copy ?? tmp, revPath(dir, n2));
+      else if (copy) {
+        renameRetry(copy, revPath(dir, n2));
         taken = true;
       }
+    } finally {
+      if (copy) removeQuietly(copy);
     }
     if (!taken) return false;
     pausePoint("linked");

@@ -293,8 +293,8 @@ function claimByLink(tmp: string, name: string): boolean {
   }
 }
 
-// Without hard links, a writer first creates `state.r<N>.claim` (exclusive
-// create, with its pid), then renames a complete, closed file to the revision
+// Every writer first creates `state.r<N>.claim` (exclusive
+// create, with its pid), then links (or, without links, renames) a complete, closed file to the revision
 // name. Only the holder of a claim renames to that name, and a claim is removed
 // only after its revision, so the rename never replaces a revision. A claim
 // whose revision does not exist and whose process is gone is skipped: the
@@ -380,23 +380,26 @@ export function commit(dir: string, base: { n: number; id: string } | null, body
   try {
     writeNew(tmp, textFor(n), durable()); // also the "writer not finished" evidence for removal
     pausePoint("temp");
-    if (linksHere(dir)) {
-      taken = claimByLink(tmp, revPath(dir, n));
-    } else {
-      const m = claimByRename(dir, n);
-      if (m !== null) {
-        n = m;
-        claimed = m;
-        const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
-        try {
-          writeNew(copy, textFor(n), durable());
-          pausePoint("claimed");
-          renameRetry(copy, revPath(dir, n));
-        } finally {
-          removeQuietly(copy);
-        }
+    // Both paths take the number's claim first, so a writer with links and one without
+    // can never hold the same number: the rename below never replaces a linked revision.
+    const m = claimByRename(dir, n);
+    if (m === null) return false;
+    claimed = m;
+    const links = linksHere(dir);
+    // The temporary file stays until the end (the evidence for removal); a rename or a skipped
+    // number uses a copy that carries the number taken.
+    const copy = links && m === n ? null : tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
+    n = m;
+    try {
+      if (copy) writeNew(copy, textFor(n), durable());
+      pausePoint("claimed");
+      if (links) taken = claimByLink(copy ?? tmp, revPath(dir, n));
+      else if (copy) {
+        renameRetry(copy, revPath(dir, n));
         taken = true;
       }
+    } finally {
+      if (copy) removeQuietly(copy);
     }
     if (!taken) return false;
     pausePoint("linked");

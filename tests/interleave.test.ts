@@ -118,6 +118,20 @@ describe(`a writer killed at any point blocks nobody and loses nothing committed
 });
 }
 
+describe("a writer without links and a writer with links on the same number", () => {
+  it("A (no links) holds the claim of number 2 and has not renamed; B (links) commits; A resumes: both changes stay", async () => {
+    await seed();
+    const a = startA("claimed", { TIME_MCP_TEST_NO_LINK: "1" });
+    await waitFor(`${a.flag}.at`);
+    const b = withState((s) => { s.timers.b0000001 = timer; });
+    await Bun.sleep(300); // B reaches number 2 while A holds it
+    writeFileSync(`${a.flag}.go`, "");
+    await b;
+    expect(await a.done).toBe(0);
+    expect(await ids()).toEqual(["a-0", "b0000001", "seed0001"]);
+  }, LIMIT_MS * 2);
+});
+
 describe("a writer without links and a writer with links in one folder", () => {
   for (const point of ["read", "temp"]) {
     it(`A (no links) pauses after "${point}", B commits by link, A resumes: both changes stay`, async () => {
