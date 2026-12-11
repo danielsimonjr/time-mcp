@@ -61,3 +61,20 @@ describe("S1: ids that name Object.prototype members", () => {
     expect(Object.getPrototypeOf(s.alarms)).toBeNull();
   });
 });
+
+describe("ids outside [A-Za-z0-9_-]{1,64} in the state file", () => {
+  const rec = { label: null, started_at: "2030-01-01T00:00:00Z", expires_at: "2030-01-01T00:05:00Z", cancelled_at: null };
+  for (const id of ["a/b", "..\\x", "a\nb", "", "x".repeat(65), "__proto__"]) {
+    it(`${JSON.stringify(id).slice(0, 20)} is kept as malformed: not listed, not found`, async () => {
+      writeFileSync(join(tmp, "state.json"), JSON.stringify({ timers: { [id]: rec }, stopwatches: {}, alarms: {} }));
+      const orig = process.stderr.write;
+      process.stderr.write = (() => true) as typeof process.stderr.write;
+      try {
+        expect(JSON.parse(await HANDLERS.timer_list({})).count).toBe(0);
+        expect(JSON.parse(await HANDLERS.timer_check({ timer_id: id })).status).toBe("error");
+      } finally {
+        process.stderr.write = orig;
+      }
+    });
+  }
+});
