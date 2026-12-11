@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
 import { DateTime } from "luxon";
-import { loadState, saveState } from "./state.js";
+import { withState } from "./state.js";
 import type { State } from "./state.js";
 
 export function formatSeconds(s: number): string {
@@ -53,21 +53,19 @@ async function readStdin(): Promise<void> {
 async function main(): Promise<number> {
   try { await readStdin(); } catch { /* ignore */ }
 
-  let state: State;
+  // The same lock as the server: a notification is marked and saved in one step.
+  // On any error (lock timeout, read or save failure) the hook prints nothing and
+  // the next prompt tries again.
+  let lines: string[];
   try {
-    state = await loadState();
+    lines = await withState(
+      (s) => collectNotifications(s, DateTime.utc()).lines,
+      { saveIf: (found) => found.length > 0 },
+    );
   } catch {
     return 0;
   }
-
-  const { lines, state: mutated } = collectNotifications(state, DateTime.utc());
   if (lines.length === 0) return 0;
-
-  try {
-    await saveState(mutated);
-  } catch {
-    // If save fails, still emit notifications — better to duplicate next turn than silently drop.
-  }
 
   const payload = {
     hookSpecificOutput: {

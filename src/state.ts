@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DateTime } from "luxon";
 import { z } from "zod";
+import { withFileLock } from "./lock.js";
 
 // ---------------------------------------------------------------------------
 // Zod schemas for record validation
@@ -211,12 +212,23 @@ export async function saveState(state: State): Promise<void> {
 
 let queue: Promise<unknown> = Promise.resolve();
 
-export async function withState<T>(fn: (s: State) => Promise<T> | T): Promise<T> {
+/**
+ * Load, change and save the state as one step. An in-process queue orders the
+ * calls of this process; a lock file (see lock.ts) orders separate processes,
+ * such as the server and the notify hook.
+ */
+export async function withState<T>(
+  fn: (s: State) => Promise<T> | T,
+  opts: { saveIf?: (result: T) => boolean } = {},
+): Promise<T> {
   const next = queue.then(async () => {
-    const s = await loadState({ recoverCorrupt: true });
-    const result = await fn(s);
-    await saveState(s);
-    return result;
+    mkdirSync(stateDir(), { recursive: true });
+    return withFileLock(`${stateFile()}.lock`, async () => {
+      const s = await loadState({ recoverCorrupt: true });
+      const result = await fn(s);
+      if (!opts.saveIf || opts.saveIf(result)) await saveState(s);
+      return result;
+    });
   });
   queue = next.catch(() => undefined); // don't poison the queue
   return next as Promise<T>;

@@ -40041,10 +40041,111 @@ function friendlyDateTime(dateTimeish) {
 }
 
 // src/state.ts
-import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { mkdirSync, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
+// src/lock.ts
+import { randomBytes } from "node:crypto";
+import { closeSync, linkSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+var DEFAULTS = { TIME_MCP_LOCK_TIMEOUT_MS: 5e3, TIME_MCP_LOCK_STALE_MS: 3e4 };
+var POLL_MIN_MS = 5;
+var POLL_MAX_MS = 25;
+function setting(name) {
+  const raw = process.env[name]?.trim();
+  if (!raw) return DEFAULTS[name];
+  const n2 = Number(raw);
+  if (!Number.isFinite(n2) || n2 <= 0) throw new Error(`${name} must be a positive number of milliseconds, got '${raw}'`);
+  return n2;
+}
+function readInfo(path) {
+  try {
+    const v = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof v.pid === "number" && typeof v.token === "string" && typeof v.at === "number") return v;
+    return { pid: 0, token: "", at: 0 };
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    return { pid: 0, token: "", at: 0 };
+  }
+}
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+function tryCreate(path, info) {
+  let fd;
+  try {
+    fd = openSync(path, "wx");
+  } catch (err) {
+    if (err.code === "EEXIST") return false;
+    throw err;
+  }
+  try {
+    writeSync(fd, JSON.stringify(info));
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+function removeStale(path, judged) {
+  const aside = `${path}.stale-${randomBytes(6).toString("hex")}`;
+  try {
+    renameSync(path, aside);
+  } catch {
+    return;
+  }
+  const moved = readInfo(aside);
+  if (moved && moved.token !== judged.token) {
+    try {
+      linkSync(aside, path);
+    } catch {
+    }
+  }
+  try {
+    unlinkSync(aside);
+  } catch {
+  }
+}
+var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+async function withFileLock(path, fn) {
+  const timeoutMs = setting("TIME_MCP_LOCK_TIMEOUT_MS");
+  const staleMs = setting("TIME_MCP_LOCK_STALE_MS");
+  const mine = { pid: process.pid, token: randomBytes(12).toString("hex"), at: Date.now() };
+  const deadline = Date.now() + timeoutMs;
+  for (; ; ) {
+    mine.at = Date.now();
+    if (tryCreate(path, mine)) break;
+    const held = readInfo(path);
+    if (held && (!processAlive(held.pid) || Date.now() - held.at > staleMs)) {
+      removeStale(path, held);
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `The state file is locked by process ${held?.pid ?? "unknown"} (lock file ${path}); gave up after ${timeoutMs} ms. Nothing was changed.`
+      );
+    }
+    await sleep2(POLL_MIN_MS + Math.random() * (POLL_MAX_MS - POLL_MIN_MS));
+  }
+  try {
+    return await fn();
+  } finally {
+    if (readInfo(path)?.token === mine.token) {
+      try {
+        unlinkSync(path);
+      } catch {
+      }
+    }
+  }
+}
+
+// src/state.ts
 var Timestamp = external_exports.string().refine((v) => DateTime.fromISO(v).isValid, "not an ISO 8601 timestamp");
 var TimerRecordSchema = external_exports.object({
   label: external_exports.string().nullable(),
@@ -40109,23 +40210,23 @@ function stateFile() {
 }
 function makeId() {
   for (; ; ) {
-    const id = randomBytes(6).toString("base64url");
+    const id = randomBytes2(6).toString("base64url");
     if (!/^\d+$/.test(id)) return id;
   }
 }
 var RETRIES = 3;
 var BACKOFF_MS = 10;
 var TRANSIENT = /* @__PURE__ */ new Set(["EBUSY", "EPERM", "EACCES"]);
-var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+var sleep3 = (ms) => new Promise((r) => setTimeout(r, ms));
 async function readRaw(path) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return readFileSync(path, "utf8");
+      return readFileSync2(path, "utf8");
     } catch (err) {
       const code = err.code ?? "";
       if (code === "ENOENT") return null;
       if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
-        await sleep2(BACKOFF_MS * 2 ** attempt);
+        await sleep3(BACKOFF_MS * 2 ** attempt);
         continue;
       }
       throw new Error(
@@ -40151,7 +40252,7 @@ async function loadState(opts = {}) {
       return out;
     }
     const backup = `${path}.corrupted.${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
-    renameSync(path, backup);
+    renameSync2(path, backup);
     process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})
 `);
     return out;
@@ -40180,12 +40281,12 @@ async function saveState(state) {
     writeFileSync(tmp, JSON.stringify(trimmed, null, 2), { encoding: "utf8" });
     for (let attempt = 0; ; attempt++) {
       try {
-        renameSync(tmp, target);
+        renameSync2(tmp, target);
         return;
       } catch (err) {
         const code = err.code ?? "";
         if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
-          await sleep2(BACKOFF_MS * 2 ** attempt);
+          await sleep3(BACKOFF_MS * 2 ** attempt);
           continue;
         }
         throw err;
@@ -40195,19 +40296,22 @@ async function saveState(state) {
     process.stderr.write(`time-mcp: save_state failed: ${err.message}
 `);
     try {
-      unlinkSync(tmp);
+      unlinkSync2(tmp);
     } catch {
     }
     throw err;
   }
 }
 var queue = Promise.resolve();
-async function withState(fn) {
+async function withState(fn, opts = {}) {
   const next = queue.then(async () => {
-    const s2 = await loadState({ recoverCorrupt: true });
-    const result = await fn(s2);
-    await saveState(s2);
-    return result;
+    mkdirSync(stateDir(), { recursive: true });
+    return withFileLock(`${stateFile()}.lock`, async () => {
+      const s2 = await loadState({ recoverCorrupt: true });
+      const result = await fn(s2);
+      if (!opts.saveIf || opts.saveIf(result)) await saveState(s2);
+      return result;
+    });
   });
   queue = next.catch(() => void 0);
   return next;
@@ -43604,7 +43708,7 @@ var HANDLERS = {
 };
 
 // src/version.ts
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync3 } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 var PKG_VERSION = (() => {
@@ -43612,7 +43716,7 @@ var PKG_VERSION = (() => {
     return "0.5.0";
   } catch {
     const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-    return JSON.parse(readFileSync2(resolve(root, "package.json"), "utf8")).version;
+    return JSON.parse(readFileSync3(resolve(root, "package.json"), "utf8")).version;
   }
 })();
 
