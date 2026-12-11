@@ -248,7 +248,7 @@ const AlarmSetArgs = z.object({ when: z.string(), label: z.string().optional(), 
 const AlarmIdArgs = z.object({ alarm_id: z.string() });
 
 // ---------------------------------------------------------------------------
-// HANDLERS map — populated incrementally in Tasks 6, 7, 8.
+// HANDLERS map: one handler per tool in TOOLS.
 // ---------------------------------------------------------------------------
 
 export const HANDLERS: Record<string, ToolHandler> = {
@@ -330,7 +330,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
     if (!r) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
     return JSON.stringify({ status: "ok", stopwatch: stopwatchView(stopwatch_id, r, DateTime.utc()) });
   },
-  // *** Spec §9.2: idempotent stop. Differs from Python — first-stop wins. ***
+  // Idempotent stop: the first stopped_at wins.
   async stopwatch_stop(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     let found = false;

@@ -7,7 +7,7 @@ description: "Playbook for the time-mcp server: current time, timezone conversio
 
 A judgment layer over the `time-mcp` server's 14 tools — current time lookup, timezone conversion, and three independent ephemeral-state families (timers, stopwatches, alarms). This skill adds no tools of its own: every action below is one of the server's existing MCP tools. Its job is to steer you toward the right tool for the family the user means (counting down vs. counting up vs. firing at a wall-clock time), and to keep the `_id`-based check/cancel/list flow correct.
 
-**Skill root**: this skill ships inside the `time-mcp` plugin (repo `danielsimonjr/time-mcp`, `skills/time/`). Slash trigger: `/time`.
+**Skill root**: this skill ships inside the `time-mcp` plugin (repo `danielsimonjr/time-mcp`, `plugin/skills/time/`). Slash trigger: `/time`.
 
 ## Tool map
 
@@ -20,7 +20,7 @@ A judgment layer over the `time-mcp` server's 14 tools — current time lookup, 
 
 ### Clock
 
-`get_current_time(timezone?)` returns ISO datetime, `HH:MM:SS`, and `is_dst` for an IANA timezone (e.g. `America/New_York`, `UTC`); omit `timezone` to get system-local, falling back to UTC. `convert_time(time, source_timezone, target_timezone)` converts a `HH:MM` (24-hour) from one IANA zone to another using today's date in the source zone — use this for "what's 14:30 in Tokyo if it's 14:30 in New York" style questions, not for converting a full past/future date.
+`get_current_time(timezone?)` returns ISO datetime, `HH:MM:SS`, and `is_dst` for an IANA timezone (e.g. `America/New_York`, `UTC`); omit `timezone` to get system-local, falling back to UTC. `convert_time(source_timezone, time, target_timezone)` converts a `HH:MM` (24-hour) from one IANA zone to another using today's date in the source zone — use this for "what's 14:30 in Tokyo if it's 14:30 in New York" style questions, not for converting a full past/future date.
 
 ### Timer
 

@@ -83,7 +83,7 @@ describe("loadState / saveState", () => {
   });
 });
 
-describe("Zod record validation (TYPE-1)", () => {
+describe("Zod record validation", () => {
   it("drops a timer missing expires_at and keeps the valid one", async () => {
     writeFileSync(
       join(tmp, "state.json"),

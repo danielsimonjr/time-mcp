@@ -123,7 +123,7 @@ describe("timer missing-arg errors (TEST-5)", () => {
   });
 });
 
-describe("single clock read in timer_cancel (BUG-2)", () => {
+describe("single clock read in timer_cancel", () => {
   it("cancelling an already-expired timer returns a deterministic remaining_seconds <= 0", async () => {
     // Inject a timer that expired in the past via withState so we control the state.
     const { withState } = await import("../src/state.js");

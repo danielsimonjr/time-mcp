@@ -94,7 +94,7 @@ describe("stopwatch_start / check / stop / list", () => {
     expect(stop.stopwatch.status).toBe("stopped");
     expect(stop.stopwatch.stopped_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
-  // *** SPEC §9.2 — observable behavior change vs Python ***
+  // Idempotent stop: the first stopped_at wins.
   it("stopwatch_stop is IDEMPOTENT — double-stop returns OK with unchanged stopped_at", async () => {
     const { HANDLERS } = await import("../src/tools.js");
     const start = JSON.parse(await HANDLERS.stopwatch_start({}));

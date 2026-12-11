@@ -43693,7 +43693,7 @@ var HANDLERS = {
     if (!r) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
     return JSON.stringify({ status: "ok", stopwatch: stopwatchView(stopwatch_id, r, DateTime.utc()) });
   },
-  // *** Spec §9.2: idempotent stop. Differs from Python — first-stop wins. ***
+  // Idempotent stop: the first stopped_at wins.
   async stopwatch_stop(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     let found = false;

@@ -3,7 +3,7 @@
 A TypeScript MCP server providing time, timezone, timer, stopwatch, and alarm
 tools for Claude Code. Built on
 [`@modelcontextprotocol/server`](https://github.com/modelcontextprotocol/typescript-sdk)
-v2 (MCP 2026-07-28 / MCP 2.0), [Luxon](https://moment.github.io/luxon/) for timezone/DST, and
+v2 (protocol revision 2025-11-25), [Luxon](https://moment.github.io/luxon/) for timezone/DST, and
 [`chrono-node`](https://github.com/wanasit/chrono) for natural-language alarm
 parsing.
 
@@ -45,10 +45,9 @@ parsing.
 
 ## Design notes
 
-- **MCP 2026-07-28 (MCP 2.0).** The server uses `serveStdio` from the v2 SDK and
-  implements `server/discover` for stateless capability negotiation. Legacy clients
-  that still send the `initialize` handshake continue to work on the same stdio
-  connection.
+- **MCP 2025-11-25.** The server uses `serveStdio` from the v2 SDK and negotiates
+  the SDK's `LATEST_PROTOCOL_VERSION` (2025-11-25). Clients that send the
+  `initialize` handshake work on the same stdio connection.
 - **No daemons.** Status is *computed* at read time from stored timestamps.
   To react when a timer expires or an alarm fires, pair with Claude Code's
   `/loop` to poll, e.g.:
@@ -62,18 +61,39 @@ parsing.
   injects emoji-prefixed notifications for timers/alarms that have fired since
   the last check (one-shot via `notified_at`). See **Notification hook** below.
 - **Persistent state** at `~/.time-mcp/state.json` (override via
-  `TIME_MCP_STATE_DIR` env var). Atomic writes via temp-file rename, with
-  retry-on-Windows-sharing-violation. UTF-8 throughout — emoji and accented
-  labels round-trip cleanly. Concurrent mutations serialized via an in-process
-  mutex. Corrupted state files are backed up to
-  `state.json.corrupted.<timestamp>` instead of silently discarded.
+  `TIME_MCP_STATE_DIR` env var; a blank value counts as absent). Writes go to a
+  temporary file and then replace the state file; a failed write removes its
+  temporary file. UTF-8 throughout — emoji and accented labels round-trip cleanly.
+- **Cross-process lock.** Every change (server tools and the notification hook)
+  holds the lock file `state.json.lock` for its load, change and save step. A
+  lock whose process no longer exists, or that is older than
+  `TIME_MCP_LOCK_STALE_MS` (default 30000), is taken over. A caller waits at most
+  `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000) and then fails with an error that
+  names the holder pid.
+- **No silent data loss.** Only a missing state file means an empty state; any
+  other read error fails the tool call and writes nothing. A record that fails
+  validation (for example a timestamp that is not ISO 8601) is not shown, is
+  named on stderr, and stays unchanged in the file. A state file that is not
+  valid JSON is shown as empty; the next change moves it to
+  `state.json.corrupted.<timestamp>`. Read-only tools never write or rename.
+- **Ids and labels.** Record ids must match `[A-Za-z0-9_-]{1,64}` and are read
+  with an own-key test from maps that have no prototype. Labels are at most 200
+  characters; control characters, line separators and bidi controls become a space.
+- **Time zones.** Every tool accepts IANA names only (not `UTC+5`). A missing or
+  blank `timezone` means the tool's default zone. An invalid one gives
+  `Unknown IANA timezone: '<name>'`.
 - **Strict 1:1 JSON parity** with the prior Python implementation for valid
   sequential calls. One observable behavior change in 0.2.0: `stopwatch_stop`
   is now idempotent (matches `timer_cancel` and `alarm_cancel`).
 - **All datetimes stored as UTC ISO 8601.** Timezone-aware everywhere inside
   the server; conversion happens only at the rendering boundary.
-- **DST-correct**: `convert_time` rejects nonexistent wall-clock times (DST
-  spring-forward gap) via a UTC round-trip check.
+- **One wall-clock rule** for `convert_time` and `alarm_set`: an hour above 23
+  or a minute above 59 is refused; a time inside a DST spring-forward gap is
+  refused with a message that names the gap; a time that occurs twice at a DST
+  fall-back takes the earlier offset (the first occurrence).
+- **Process time zone does not matter.** Natural-language alarm times are read
+  against the current instant and the offset of the alarm's zone. Durations are
+  at most 36500 days.
 
 ## Companion skill
 
@@ -181,17 +201,17 @@ output, so a malformed state file or missing build never blocks your prompt.
 
 ```bash
 bun run typecheck   # tsc --noEmit
-bun run lint        # eslint src tests --max-warnings 0
-bun test            # bun:test — 95 tests across 10 files
+bun run lint        # oxlint src tests
+bun test            # bun:test
 bun run build       # emit dist/
+bun run bundle      # rebuild plugin/bundle/
+bun run check:bundle-content   # committed bundles equal a fresh build
 ```
 
-The test suite uses `process.env.TIME_MCP_STATE_DIR` (set to a per-test tmp
-dir) to isolate state, so it never touches your real `~/.time-mcp/state.json`.
-A mutex regression test races 50 concurrent `withState` callers and asserts no
-lost updates; a corrupted-state test verifies the `.corrupted.<timestamp>`
-backup behavior; a DST spring-forward test pins system time to 2026-03-08 and
-verifies the round-trip gap detection.
+A preload (`tests/setup.ts`) sets `TIME_MCP_STATE_DIR` to a temporary folder,
+so no test touches your real `~/.time-mcp/state.json`. The lock test runs two
+child processes that save 120 timers between them. The time zone test runs the
+alarm parser in child processes under several `TZ` values with a pinned clock.
 
 ## License
 
