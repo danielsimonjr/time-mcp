@@ -6,6 +6,7 @@ var __export = (target, all) => {
 };
 
 // src/notify-hook.ts
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // node_modules/luxon/build/es6/luxon.mjs
@@ -25734,13 +25735,22 @@ async function main() {
       additionalContext: lines.join("\n")
     }
   };
-  process.stdout.write(JSON.stringify(payload) + "\n");
+  await new Promise((done) => process.stdout.write(JSON.stringify(payload) + "\n", () => done()));
   return 0;
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+function isEntryPoint(argv1, moduleUrl) {
+  if (!argv1) return false;
+  try {
+    return realpathSync(argv1) === realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return false;
+  }
+}
+if (isEntryPoint(process.argv[1], import.meta.url)) {
   main().then((code) => process.exit(code)).catch(() => process.exit(0));
 }
 export {
   collectNotifications,
-  formatSeconds
+  formatSeconds,
+  isEntryPoint
 };

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { DateTime } from "luxon";
 import { withState } from "./state.js";
@@ -75,11 +76,22 @@ async function main(): Promise<number> {
       additionalContext: lines.join("\n"),
     },
   };
-  process.stdout.write(JSON.stringify(payload) + "\n");
+  // Wait until the payload is flushed: process.exit could cut a large write to a pipe.
+  await new Promise<void>((done) => process.stdout.write(JSON.stringify(payload) + "\n", () => done()));
   return 0;
 }
 
+/** True when `argv1` names this module, also through a symlink or another spelling of the path. */
+export function isEntryPoint(argv1: string | undefined, moduleUrl: string): boolean {
+  if (!argv1) return false;
+  try {
+    return realpathSync(argv1) === realpathSync(fileURLToPath(moduleUrl));
+  } catch {
+    return false;
+  }
+}
+
 // Only run as CLI entry point, not when imported by tests or other modules.
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isEntryPoint(process.argv[1], import.meta.url)) {
   main().then((code) => process.exit(code)).catch(() => process.exit(0));
 }

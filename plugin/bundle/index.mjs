@@ -43825,7 +43825,10 @@ function buildServer() {
 }
 
 // src/index.ts
-serveStdio(buildServer);
+serveStdio(buildServer, {
+  onerror: (err) => process.stderr.write(`time-mcp: stdio error: ${err.message}
+`)
+});
 process.stderr.write(
   `time-mcp: serving on stdio (MCP ${LATEST_PROTOCOL_VERSION} + legacy)
 `
