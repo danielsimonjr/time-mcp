@@ -40046,22 +40046,110 @@ import { randomBytes as randomBytes2 } from "node:crypto";
 import { renameSync as renameSync2 } from "node:fs";
 
 // src/settings.ts
+var SETTINGS = {
+  // How long a change tries again when other writers win, in ms.
+  TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
+  // The same bound for the notify hook, in ms.
+  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 },
+  // The largest file the store reads, in bytes (32 MiB; 1 GiB at most).
+  TIME_MCP_MAX_STATE_BYTES: { def: 32 * 1024 * 1024, min: 1024, max: 1024 * 1024 * 1024, whole: true },
+  // Settled records older than this are removed by the next change, in days.
+  TIME_MCP_RETENTION_DAYS: { def: 30, min: 1, max: 36500, whole: true },
+  // The most valid records the state file holds.
+  TIME_MCP_MAX_RECORDS: { def: 1e4, min: 1, max: 1e6, whole: true },
+  // The most bytes of record lines one prompt shows.
+  TIME_MCP_HOOK_MAX_BYTES: { def: 4096, min: 512, max: 65536, whole: true },
+  // The most records one prompt shows.
+  TIME_MCP_HOOK_MAX_LINES: { def: 20, min: 1, max: 1e3, whole: true }
+};
 var PLAIN_DECIMAL = /^(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/;
-function readSetting(name, range) {
+var warned = /* @__PURE__ */ new Set();
+function setting(name) {
+  const range = SETTINGS[name];
   const raw = process.env[name]?.trim();
-  if (!raw) return { value: range.def, invalid: null };
+  if (!raw) return range.def;
   const n2 = PLAIN_DECIMAL.test(raw) ? Number(raw) : NaN;
-  if (!(n2 > 0)) return { value: range.def, invalid: raw };
+  if (!(n2 > 0)) {
+    if (!warned.has(`${name}=${raw}`)) {
+      warned.add(`${name}=${raw}`);
+      process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number; using ${range.def}
+`);
+    }
+    return range.def;
+  }
   const held = Math.min(range.max, Math.max(range.min, n2));
-  return { value: range.whole ? Math.floor(held) : held, invalid: null };
+  return range.whole ? Math.floor(held) : held;
 }
-var RETENTION_DAYS = { def: 30, min: 1, max: 36500, whole: true };
-var MAX_RECORDS = { def: 1e4, min: 1, max: 1e6, whole: true };
 function retentionSettings() {
-  return {
-    retentionDays: readSetting("TIME_MCP_RETENTION_DAYS", RETENTION_DAYS).value,
-    maxRecords: readSetting("TIME_MCP_MAX_RECORDS", MAX_RECORDS).value
-  };
+  return { retentionDays: setting("TIME_MCP_RETENTION_DAYS"), maxRecords: setting("TIME_MCP_MAX_RECORDS") };
+}
+
+// src/text.ts
+var UNSAFE_CODES = [
+  [0, 31],
+  // C0 controls, including \n and \r
+  [127, 159],
+  // DEL and C1 controls
+  [1564, 1564],
+  // Arabic letter mark
+  [8203, 8204],
+  // zero-width space and non-joiner
+  [8206, 8207],
+  // left-to-right and right-to-left marks
+  [8232, 8233],
+  // line and paragraph separators
+  [8234, 8238],
+  // bidi embedding and override
+  [8288, 8292],
+  // word joiner and invisible operators
+  [8294, 8297],
+  // bidi isolates
+  [65279, 65279],
+  // zero-width no-break space (byte order mark)
+  [173, 173],
+  // soft hyphen
+  [847, 847],
+  // combining grapheme joiner
+  [4447, 4448],
+  // Hangul fillers
+  [6068, 6069],
+  // Khmer inherent vowels
+  [6155, 6159],
+  // Mongolian free variation selectors and vowel separator
+  [12644, 12644],
+  // Hangul filler
+  [65024, 65038],
+  // variation selectors (FE0F, emoji presentation, stays)
+  [65440, 65440],
+  // halfwidth Hangul filler
+  [65529, 65531],
+  // interlinear annotation controls
+  [917504, 917631],
+  // tag characters: invisible text that a model can read
+  [917760, 917999]
+  // variation selectors supplement
+];
+var UNSAFE_RE = new RegExp(
+  `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,
+  "gu"
+);
+var MAX_LABEL_LENGTH = 200;
+function sanitizeText(s2) {
+  return s2.replace(UNSAFE_RE, " ");
+}
+function acceptLabel(label) {
+  if (label === void 0) return null;
+  if ([...label].length > MAX_LABEL_LENGTH) {
+    throw new Error(`The label is too long; the maximum is ${MAX_LABEL_LENGTH} characters`);
+  }
+  return printable(label);
+}
+function printable(s2) {
+  const chars = [...sanitizeText(s2)];
+  return chars.length > MAX_LABEL_LENGTH ? `${chars.slice(0, MAX_LABEL_LENGTH).join("")}...` : chars.join("");
+}
+function printableLabel(label) {
+  return label === null ? null : printable(label);
 }
 
 // src/test-switch.ts
@@ -40086,21 +40174,6 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-var SETTINGS = {
-  TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
-  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 },
-  TIME_MCP_MAX_STATE_BYTES: { def: 32 * 1024 * 1024, min: 1024, max: 1024 * 1024 * 1024, whole: true }
-};
-var warned = /* @__PURE__ */ new Set();
-function setting(name) {
-  const { value, invalid } = readSetting(name, SETTINGS[name]);
-  if (invalid !== null && !warned.has(`${name}=${invalid}`)) {
-    warned.add(`${name}=${invalid}`);
-    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number; using ${value}
-`);
-  }
-  return value;
-}
 var KEEP = 4;
 var seen = /* @__PURE__ */ new Map();
 function unchangedFor(key, text) {
@@ -40360,6 +40433,7 @@ function commit(dir, base, body, foreignText, deadline) {
     if (m === null) return false;
     claimed = m;
     n2 = m;
+    if (performance.now() > deadline) return false;
     const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     try {
       guarded(dir, () => writeNew(copy, textFor(n2), durable()));
@@ -40530,6 +40604,18 @@ var SCHEMAS = {
   stopwatches: StopwatchRecordSchema,
   alarms: AlarmRecordSchema
 };
+var KNOWN_KEYS = {
+  timers: new Set(Object.keys(TimerRecordSchema.shape)),
+  stopwatches: new Set(Object.keys(StopwatchRecordSchema.shape)),
+  alarms: new Set(Object.keys(AlarmRecordSchema.shape))
+};
+function withUnknownKeys(parsed, raw, known) {
+  const out = { ...parsed };
+  for (const key of Object.keys(raw)) {
+    if (!known.has(key)) Object.defineProperty(out, key, { value: raw[key], enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+}
 var validated = /* @__PURE__ */ new Map();
 var VALIDATED_MAX = 5e4;
 function parseRecords(raw, kind, live, kept) {
@@ -40543,15 +40629,16 @@ function parseRecords(raw, kind, live, kept) {
     }
     const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
     if (result?.success) {
+      const data = withUnknownKeys(result.data, val, KNOWN_KEYS[kind]);
       if (validated.size >= VALIDATED_MAX) validated.clear();
-      validated.set(key, result.data);
-      live[id] = { ...result.data };
+      validated.set(key, data);
+      live[id] = { ...data };
       continue;
     }
     kept[id] = val;
     const reason = result ? result.error.message : "invalid id";
     process.stderr.write(
-      `time-mcp: malformed ${kind} record ${JSON.stringify(id)} is kept unchanged in the state file and not shown (${reason})
+      `time-mcp: malformed ${kind} record ${JSON.stringify(printable(id))} is kept unchanged in the state file and not shown (${reason})
 `
     );
   }
@@ -40577,17 +40664,20 @@ function wrongShape(parsed) {
 async function loadState(opts = {}) {
   return readCurrent(opts.recoverCorrupt ?? false).state;
 }
+async function viewState() {
+  const state = await loadState();
+  pruneFinished(state, Date.now());
+  return state;
+}
 var FORMAT = 1;
 function readCurrent(recoverCorrupt) {
   const dir = stateDir();
   const head = readHead(dir, recoverCorrupt);
+  if (head) refuseNewerFormat(head.doc);
   const raw = readText(stateFile());
   const foreign = raw !== null && !(head && (raw === head.text || markOf(parseLoose(raw))));
-  const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
-  const format = head?.doc.format;
-  if (typeof format === "number" && format > FORMAT) {
-    throw new Error(`The state in ${dir} has format ${format}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
-  }
+  const foreignDoc = foreign ? parseFile(raw, recoverCorrupt) : null;
+  const foreignState = foreignDoc && fromDoc(foreignDoc);
   const state = head ? fromDoc(head.doc) : foreignState ?? defaultState();
   if (head && foreignState) {
     process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
@@ -40600,6 +40690,12 @@ function parseLoose(raw) {
     return JSON.parse(raw);
   } catch {
     return null;
+  }
+}
+function refuseNewerFormat(doc) {
+  const format = isPlainObject3(doc) ? doc.format : void 0;
+  if (typeof format === "number" && format > FORMAT) {
+    throw new Error(`The state in ${stateDir()} has format ${format}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
   }
 }
 function mergeInto(into, from) {
@@ -40623,29 +40719,32 @@ function mergeInto(into, from) {
 function parseFile(raw, recoverCorrupt) {
   const path = stateFile();
   let parsed;
+  let why = null;
   try {
     parsed = JSON.parse(raw.charCodeAt(0) === 65279 ? raw.slice(1) : raw);
-    const shapeError = wrongShape(parsed);
-    if (shapeError) throw new Error(shapeError);
   } catch (err) {
-    const why = err.message;
-    if (!recoverCorrupt) {
-      process.stderr.write(`time-mcp: state.json failed to parse; showing an empty state (${why})
-`);
-      return null;
-    }
-    const backup = `${path}.corrupted.${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
-    try {
-      renameSync2(path, backup);
-    } catch (e) {
-      if (e.code !== "ENOENT") throw e;
-      return null;
-    }
-    process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})
+    why = err.message;
+  }
+  if (why === null) {
+    refuseNewerFormat(parsed);
+    why = wrongShape(parsed);
+  }
+  if (why === null) return parsed;
+  if (!recoverCorrupt) {
+    process.stderr.write(`time-mcp: state.json failed to parse; showing an empty state (${why})
 `);
     return null;
   }
-  return fromDoc(parsed);
+  const backup = `${path}.corrupted.${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
+  try {
+    renameSync2(path, backup);
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+    return null;
+  }
+  process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})
+`);
+  return null;
 }
 function fromDoc(p) {
   const out = defaultState();
@@ -40715,9 +40814,8 @@ var TURN_AFTER = Number(testSwitch("TIME_MCP_TEST_TURN_AFTER")) || 3;
 var TURN_LEASE_MS = Number(testSwitch("TIME_MCP_TEST_TURN_LEASE_MS")) || 250;
 var BusyError = class extends Error {
 };
-async function commitLoop(step, save, timeoutMs) {
+async function commitLoop(step, save, deadline, timeoutMs) {
   const dir = stateDir();
-  const deadline = performance.now() + timeoutMs;
   let myTurn2 = false;
   try {
     for (let attempt = 0; ; attempt++) {
@@ -40735,7 +40833,7 @@ async function commitLoop(step, save, timeoutMs) {
         throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (${attempt + 1} attempts: other processes changed it first, or the disk is slow); nothing was changed, and the call is safe to repeat`);
       }
       if (!myTurn2 && attempt + 1 >= TURN_AFTER) myTurn2 = takeTurn(dir);
-      await sleep2(Math.random() * Math.min(100, 4 * 2 ** attempt));
+      await sleep2(Math.min(Math.random() * Math.min(100, 4 * 2 ** attempt), Math.max(0, deadline - performance.now())));
     }
   } finally {
     if (myTurn2) releaseTurn(dir);
@@ -40745,18 +40843,19 @@ var queue = Promise.resolve();
 var inStep = new AsyncLocalStorage();
 async function withState(fn, opts = {}) {
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
-  const run = () => commitLoop(
-    (s2) => {
-      pruneFinished(s2, Date.now());
-      return inStep.run(true, () => fn(s2));
-    },
-    (result) => !opts.saveIf || opts.saveIf(result),
-    opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS")
-  );
-  const next = queue.then(() => run().catch((err) => {
-    if (err instanceof BusyError && opts.retryBusy !== false) return run();
-    throw err;
-  }));
+  const run = () => {
+    const timeoutMs = opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS");
+    return commitLoop(
+      (s2) => {
+        pruneFinished(s2, Date.now());
+        return inStep.run(true, () => fn(s2));
+      },
+      (result) => !opts.saveIf || opts.saveIf(result),
+      performance.now() + timeoutMs,
+      timeoutMs
+    );
+  };
+  const next = queue.then(run);
   queue = next.catch(() => void 0);
   return next;
 }
@@ -43632,7 +43731,7 @@ function parse4(text, ref, option) {
 var HHMM_RE = /^(\d{1,2}):(\d{2})$/;
 function resolveZone(name, fallback) {
   if (name == null || name.trim() === "") return fallback();
-  if (!IANAZone.isValidZone(name)) throw new Error(`Unknown IANA timezone: '${name}'`);
+  if (!IANAZone.isValidZone(name)) throw new Error(`Unknown IANA timezone: '${printable(name)}'`);
   return name;
 }
 function systemZone() {
@@ -43682,23 +43781,20 @@ function convertTime(sourceTz, time3, targetTz) {
   let target;
   try {
     source = resolveZone(sourceTz, () => {
-      throw new Error(`Unknown IANA timezone: '${sourceTz}'`);
+      throw new Error(`Unknown IANA timezone: '${printable(sourceTz)}'`);
     });
     target = resolveZone(targetTz, () => {
-      throw new Error(`Unknown IANA timezone: '${targetTz}'`);
+      throw new Error(`Unknown IANA timezone: '${printable(targetTz)}'`);
     });
   } catch (err) {
     return errorJson(err);
   }
+  const malformed = () => JSON.stringify({ status: "error", error: `Malformed time '${printable(time3)}'; expected 24-hour HH:MM (e.g., '14:30')` });
   const m = HHMM_RE.exec(time3);
-  if (!m) {
-    return JSON.stringify({ status: "error", error: `Malformed time '${time3}'; expected 24-hour HH:MM (e.g., '14:30')` });
-  }
+  if (!m) return malformed();
   const hour = +m[1];
   const minute = +m[2];
-  if (hour > 23 || minute > 59) {
-    return JSON.stringify({ status: "error", error: `Malformed time '${time3}'; expected 24-hour HH:MM (e.g., '14:30')` });
-  }
+  if (hour > 23 || minute > 59) return malformed();
   const today2 = DateTime.now().setZone(source);
   let sourceDt;
   try {
@@ -43738,14 +43834,14 @@ function parseDuration2(s2) {
     const m = DURATION_RE.exec(s2);
     if (!m || !(m[1] || m[2] || m[3] || m[4])) {
       throw new Error(
-        `Malformed duration '${s2}'; expected forms like '5m', '1h30m', '90s', '2d'`
+        `Malformed duration '${printable(s2)}'; expected forms like '5m', '1h30m', '90s', '2d'`
       );
     }
     const [, d, h, mi, sec] = m;
     total = +(d ?? 0) * 86400 + +(h ?? 0) * 3600 + +(mi ?? 0) * 60 + +(sec ?? 0);
   }
   if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
-    throw new DurationRangeError(`Duration '${s2.trim()}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
+    throw new DurationRangeError(`Duration '${printable(s2.trim())}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
   }
   return total;
 }
@@ -43804,7 +43900,7 @@ function parseWordDuration(s2) {
   if (parts === 0 || WORD_PART_RE.lastIndex < text.length) return null;
   total = Math.round(total);
   if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
-    throw new DurationRangeError(`Duration '${text}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
+    throw new DurationRangeError(`Duration '${printable(text)}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
   }
   return total;
 }
@@ -43816,7 +43912,7 @@ function strictParse(s2, zone, now3) {
     const local = wallClock(offset2 ? "UTC" : zone, fields);
     if (!offset2) return local;
     const dt = DateTime.fromISO(s2.trim().replace(" ", "T").replace(/z$/, "Z"), { setZone: true });
-    if (!dt.isValid) throw new Error(`Invalid date or time: '${s2.trim()}'`);
+    if (!dt.isValid) throw new Error(`Invalid date or time: '${printable(s2.trim())}'`);
     return dt;
   }
   const rel = RELATIVE_IN_RE.exec(s2) ?? RELATIVE_FROM_NOW_RE.exec(s2);
@@ -43853,7 +43949,7 @@ function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
   const [result] = parse4(s2, reference, { forwardDate: true });
   if (result) {
     const unread = `${s2.slice(0, result.index)} ${s2.slice(result.index + result.text.length)}`.replace(FILLER_RE, " ").replace(/[\s,.;:!]+/g, " ").trim();
-    if (unread) throw new Error(`Could not parse alarm time: '${s2}' (text not understood: '${unread}')`);
+    if (unread) throw new Error(`Could not parse alarm time: '${printable(s2)}' (text not understood: '${printable(unread)}')`);
     const start = result.start;
     if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
     if (start.isCertain("weekday") && !start.isCertain("day") && !/\b(?:next|last|past|previous|this)\b/i.test(result.text)) {
@@ -43880,72 +43976,12 @@ function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
     }
     return at;
   }
-  throw new Error(`Could not parse alarm time: '${s2}'`);
-}
-
-// src/text.ts
-var UNSAFE_CODES = [
-  [0, 31],
-  // C0 controls, including \n and \r
-  [127, 159],
-  // DEL and C1 controls
-  [1564, 1564],
-  // Arabic letter mark
-  [8203, 8204],
-  // zero-width space and non-joiner
-  [8206, 8207],
-  // left-to-right and right-to-left marks
-  [8232, 8233],
-  // line and paragraph separators
-  [8234, 8238],
-  // bidi embedding and override
-  [8288, 8292],
-  // word joiner and invisible operators
-  [8294, 8297],
-  // bidi isolates
-  [65279, 65279],
-  // zero-width no-break space (byte order mark)
-  [173, 173],
-  // soft hyphen
-  [847, 847],
-  // combining grapheme joiner
-  [4447, 4448],
-  // Hangul fillers
-  [6068, 6069],
-  // Khmer inherent vowels
-  [6155, 6159],
-  // Mongolian free variation selectors and vowel separator
-  [12644, 12644],
-  // Hangul filler
-  [65024, 65038],
-  // variation selectors (FE0F, emoji presentation, stays)
-  [65440, 65440],
-  // halfwidth Hangul filler
-  [65529, 65531],
-  // interlinear annotation controls
-  [917504, 917631],
-  // tag characters: invisible text that a model can read
-  [917760, 917999]
-  // variation selectors supplement
-];
-var UNSAFE_RE = new RegExp(
-  `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,
-  "gu"
-);
-var MAX_LABEL_LENGTH = 200;
-function sanitizeText(s2) {
-  return s2.replace(UNSAFE_RE, " ");
-}
-function acceptLabel(label) {
-  if (label === void 0) return null;
-  if ([...label].length > MAX_LABEL_LENGTH) {
-    throw new Error(`The label is too long; the maximum is ${MAX_LABEL_LENGTH} characters`);
-  }
-  return sanitizeText(label);
+  throw new Error(`Could not parse alarm time: '${printable(s2)}'`);
 }
 
 // src/tools.ts
 var errorResult = (err) => JSON.stringify({ status: "error", error: err.message });
+var notFound = (what, id) => JSON.stringify({ status: "error", error: `${what} '${printable(id)}' not found` });
 var TZ_DESC = "IANA timezone name (e.g., 'America/New_York', 'UTC'). Optional \u2014 defaults to system local zone, then UTC.";
 var TOOLS = [
   {
@@ -44118,8 +44154,8 @@ function timerView(id, r, now3) {
   else status = "running";
   const remainingSeconds = Math.floor(expires.diff(now3, "seconds").seconds);
   return {
-    timer_id: id,
-    label: r.label,
+    timer_id: printable(id),
+    label: printableLabel(r.label),
     started_at: r.started_at,
     expires_at: r.expires_at,
     cancelled_at: r.cancelled_at,
@@ -44133,8 +44169,8 @@ function stopwatchView(id, r, now3) {
   const started = DateTime.fromISO(r.started_at);
   const end = r.stopped_at ? DateTime.fromISO(r.stopped_at) : now3;
   return {
-    stopwatch_id: id,
-    label: r.label,
+    stopwatch_id: printable(id),
+    label: printableLabel(r.label),
     started_at: r.started_at,
     stopped_at: r.stopped_at,
     status: r.stopped_at ? "stopped" : "running",
@@ -44150,8 +44186,8 @@ function alarmView(id, r, now3) {
   else if (now3 >= fires) status = "fired";
   else status = "pending";
   return {
-    alarm_id: id,
-    label: r.label,
+    alarm_id: printable(id),
+    label: printableLabel(r.label),
     fires_at: r.fires_at,
     cancelled_at: r.cancelled_at,
     status,
@@ -44204,13 +44240,13 @@ var HANDLERS = {
   },
   async timer_check(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
-    const s2 = await loadState();
+    const s2 = await viewState();
     const r = getRecord(s2.timers, timer_id);
-    if (!r) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
+    if (!r) return notFound("Timer", timer_id);
     return JSON.stringify({ status: "ok", timer: timerView(timer_id, r, DateTime.utc()) });
   },
   async timer_list() {
-    const s2 = await loadState();
+    const s2 = await viewState();
     const now3 = DateTime.utc();
     const timers = Object.entries(s2.timers).map(([id, r]) => timerView(id, r, now3));
     return JSON.stringify({ status: "ok", count: timers.length, timers });
@@ -44236,7 +44272,7 @@ var HANDLERS = {
       found = true;
       view = timerView(timer_id, r, now3);
     }, { saveIf: () => changed });
-    if (!found) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
+    if (!found) return notFound("Timer", timer_id);
     return JSON.stringify({ status: "ok", timer: view });
   },
   async stopwatch_start(raw) {
@@ -44261,9 +44297,9 @@ var HANDLERS = {
   },
   async stopwatch_check(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
-    const s2 = await loadState();
+    const s2 = await viewState();
     const r = getRecord(s2.stopwatches, stopwatch_id);
-    if (!r) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
+    if (!r) return notFound("Stopwatch", stopwatch_id);
     return JSON.stringify({ status: "ok", stopwatch: stopwatchView(stopwatch_id, r, DateTime.utc()) });
   },
   // Idempotent stop: the first stopped_at wins.
@@ -44288,11 +44324,11 @@ var HANDLERS = {
       found = true;
       view = stopwatchView(stopwatch_id, r, now3);
     }, { saveIf: () => changed });
-    if (!found) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
+    if (!found) return notFound("Stopwatch", stopwatch_id);
     return JSON.stringify({ status: "ok", stopwatch: view });
   },
   async stopwatch_list() {
-    const s2 = await loadState();
+    const s2 = await viewState();
     const now3 = DateTime.utc();
     const stopwatches = Object.entries(s2.stopwatches).map(([id, r]) => stopwatchView(id, r, now3));
     return JSON.stringify({ status: "ok", count: stopwatches.length, stopwatches });
@@ -44313,7 +44349,7 @@ var HANDLERS = {
     }
     const now3 = DateTime.utc();
     if (fires <= now3) {
-      return JSON.stringify({ status: "error", error: `Alarm time '${when}' is in the past (${fires.toUTC().toISO()})` });
+      return JSON.stringify({ status: "error", error: `Alarm time '${printable(when)}' is in the past (${fires.toUTC().toISO()})` });
     }
     const firesAtRaw = fires.toUTC().toISO();
     if (!firesAtRaw) throw new Error("fires.toUTC().toISO() returned null \u2014 Luxon internal error");
@@ -44331,13 +44367,13 @@ var HANDLERS = {
   },
   async alarm_check(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
-    const s2 = await loadState();
+    const s2 = await viewState();
     const r = getRecord(s2.alarms, alarm_id);
-    if (!r) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
+    if (!r) return notFound("Alarm", alarm_id);
     return JSON.stringify({ status: "ok", alarm: alarmView(alarm_id, r, DateTime.utc()) });
   },
   async alarm_list() {
-    const s2 = await loadState();
+    const s2 = await viewState();
     const now3 = DateTime.utc();
     const alarms = Object.entries(s2.alarms).map(([id, r]) => alarmView(id, r, now3));
     return JSON.stringify({ status: "ok", count: alarms.length, alarms });
@@ -44363,7 +44399,7 @@ var HANDLERS = {
       found = true;
       view = alarmView(alarm_id, r, now3);
     }, { saveIf: () => changed });
-    if (!found) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
+    if (!found) return notFound("Alarm", alarm_id);
     return JSON.stringify({ status: "ok", alarm: view });
   }
 };
