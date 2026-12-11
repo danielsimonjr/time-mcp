@@ -2,6 +2,7 @@
 import { fileURLToPath } from "node:url";
 import { DateTime } from "luxon";
 import { withState } from "./state.js";
+import { printable } from "./text.js";
 import type { State } from "./state.js";
 
 export function formatSeconds(s: number): string {
@@ -11,8 +12,9 @@ export function formatSeconds(s: number): string {
   return `${Math.floor(s / 86400)}d`;
 }
 
+// Labels and ids come from the state file; printable() keeps each on one line.
 function labelPart(label: string | null | undefined): string {
-  return label ? ` '${label}'` : "";
+  return label ? ` '${printable(label)}'` : "";
 }
 
 export function collectNotifications(state: State, now: DateTime): { lines: string[]; state: State } {
@@ -22,18 +24,18 @@ export function collectNotifications(state: State, now: DateTime): { lines: stri
   for (const [timerId, record] of Object.entries(state.timers)) {
     if (record.cancelled_at || record.notified_at) continue;
     const expiresAt = DateTime.fromISO(record.expires_at);
-    if (now < expiresAt) continue;
+    if (!expiresAt.isValid || now < expiresAt) continue; // loadState never gives an invalid one
     const ago = formatSeconds(Math.floor(now.diff(expiresAt, "seconds").seconds));
-    lines.push(`\u{1F514} Timer${labelPart(record.label)} (${timerId}) expired ${ago} ago`);
+    lines.push(`\u{1F514} Timer${labelPart(record.label)} (${printable(timerId)}) expired ${ago} ago`);
     record.notified_at = nowIso;
   }
 
   for (const [alarmId, record] of Object.entries(state.alarms)) {
     if (record.cancelled_at || record.notified_at) continue;
     const firesAt = DateTime.fromISO(record.fires_at);
-    if (now < firesAt) continue;
+    if (!firesAt.isValid || now < firesAt) continue;
     const ago = formatSeconds(Math.floor(now.diff(firesAt, "seconds").seconds));
-    lines.push(`\u{1F514} Alarm${labelPart(record.label)} (${alarmId}) fired ${ago} ago`);
+    lines.push(`\u{1F514} Alarm${labelPart(record.label)} (${printable(alarmId)}) fired ${ago} ago`);
     record.notified_at = nowIso;
   }
 

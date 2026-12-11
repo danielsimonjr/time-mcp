@@ -25647,6 +25647,32 @@ async function withState(fn, opts = {}) {
   return next;
 }
 
+// src/text.ts
+var UNSAFE_CODES = [
+  [0, 31],
+  // C0 controls, including \n and \r
+  [127, 159],
+  // DEL and C1 controls
+  [8232, 8233],
+  // line and paragraph separators
+  [8234, 8238],
+  // bidi embedding and override
+  [8294, 8297]
+  // bidi isolates
+];
+var UNSAFE_RE = new RegExp(
+  `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,
+  "gu"
+);
+var MAX_LABEL_LENGTH = 200;
+function sanitizeText(s2) {
+  return s2.replace(UNSAFE_RE, " ");
+}
+function printable(s2) {
+  const chars = [...sanitizeText(s2)];
+  return chars.length > MAX_LABEL_LENGTH ? `${chars.slice(0, MAX_LABEL_LENGTH).join("")}...` : chars.join("");
+}
+
 // src/notify-hook.ts
 function formatSeconds(s2) {
   if (s2 < 60) return `${s2}s`;
@@ -25655,7 +25681,7 @@ function formatSeconds(s2) {
   return `${Math.floor(s2 / 86400)}d`;
 }
 function labelPart(label) {
-  return label ? ` '${label}'` : "";
+  return label ? ` '${printable(label)}'` : "";
 }
 function collectNotifications(state, now2) {
   const lines = [];
@@ -25663,17 +25689,17 @@ function collectNotifications(state, now2) {
   for (const [timerId, record2] of Object.entries(state.timers)) {
     if (record2.cancelled_at || record2.notified_at) continue;
     const expiresAt = DateTime.fromISO(record2.expires_at);
-    if (now2 < expiresAt) continue;
+    if (!expiresAt.isValid || now2 < expiresAt) continue;
     const ago = formatSeconds(Math.floor(now2.diff(expiresAt, "seconds").seconds));
-    lines.push(`\u{1F514} Timer${labelPart(record2.label)} (${timerId}) expired ${ago} ago`);
+    lines.push(`\u{1F514} Timer${labelPart(record2.label)} (${printable(timerId)}) expired ${ago} ago`);
     record2.notified_at = nowIso;
   }
   for (const [alarmId, record2] of Object.entries(state.alarms)) {
     if (record2.cancelled_at || record2.notified_at) continue;
     const firesAt = DateTime.fromISO(record2.fires_at);
-    if (now2 < firesAt) continue;
+    if (!firesAt.isValid || now2 < firesAt) continue;
     const ago = formatSeconds(Math.floor(now2.diff(firesAt, "seconds").seconds));
-    lines.push(`\u{1F514} Alarm${labelPart(record2.label)} (${alarmId}) fired ${ago} ago`);
+    lines.push(`\u{1F514} Alarm${labelPart(record2.label)} (${printable(alarmId)}) fired ${ago} ago`);
     record2.notified_at = nowIso;
   }
   return { lines, state };

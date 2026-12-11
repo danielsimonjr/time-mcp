@@ -43359,7 +43359,37 @@ function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
   throw new Error(`Could not parse alarm time: '${s2}'`);
 }
 
+// src/text.ts
+var UNSAFE_CODES = [
+  [0, 31],
+  // C0 controls, including \n and \r
+  [127, 159],
+  // DEL and C1 controls
+  [8232, 8233],
+  // line and paragraph separators
+  [8234, 8238],
+  // bidi embedding and override
+  [8294, 8297]
+  // bidi isolates
+];
+var UNSAFE_RE = new RegExp(
+  `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,
+  "gu"
+);
+var MAX_LABEL_LENGTH = 200;
+function sanitizeText(s2) {
+  return s2.replace(UNSAFE_RE, " ");
+}
+function acceptLabel(label) {
+  if (label === void 0) return null;
+  if ([...label].length > MAX_LABEL_LENGTH) {
+    throw new Error(`The label is too long; the maximum is ${MAX_LABEL_LENGTH} characters`);
+  }
+  return sanitizeText(label);
+}
+
 // src/tools.ts
+var errorResult = (err) => JSON.stringify({ status: "error", error: err.message });
 var TZ_DESC = "IANA timezone name (e.g., 'America/New_York', 'UTC'). Optional \u2014 defaults to system local zone, then UTC.";
 var TOOLS = [
   {
@@ -43541,7 +43571,7 @@ function timerView(id, r, now3) {
     remaining_seconds: remainingSeconds
   };
 }
-var TimerStartArgs = external_exports.object({ duration: external_exports.string(), label: external_exports.string().nullish() });
+var TimerStartArgs = external_exports.object({ duration: external_exports.string(), label: external_exports.string().optional() });
 var TimerIdArgs = external_exports.object({ timer_id: external_exports.string() });
 function stopwatchView(id, r, now3) {
   const started = DateTime.fromISO(r.started_at);
@@ -43555,7 +43585,7 @@ function stopwatchView(id, r, now3) {
     elapsed_seconds: Math.floor(end.diff(started, "seconds").seconds)
   };
 }
-var StopwatchStartArgs = external_exports.object({ label: external_exports.string().nullish() });
+var StopwatchStartArgs = external_exports.object({ label: external_exports.string().optional() });
 var StopwatchIdArgs = external_exports.object({ stopwatch_id: external_exports.string() });
 function alarmView(id, r, now3) {
   const fires = DateTime.fromISO(r.fires_at);
@@ -43572,11 +43602,11 @@ function alarmView(id, r, now3) {
     seconds_until_fire: Math.floor(fires.diff(now3, "seconds").seconds)
   };
 }
-var AlarmSetArgs = external_exports.object({ when: external_exports.string(), label: external_exports.string().nullish(), timezone: external_exports.string().nullish() });
+var AlarmSetArgs = external_exports.object({ when: external_exports.string(), label: external_exports.string().optional(), timezone: external_exports.string().optional() });
 var AlarmIdArgs = external_exports.object({ alarm_id: external_exports.string() });
 var HANDLERS = {
   async get_current_time(raw) {
-    const { timezone } = external_exports.object({ timezone: external_exports.string().nullish() }).parse(raw);
+    const { timezone } = external_exports.object({ timezone: external_exports.string().optional() }).parse(raw);
     return getCurrentTime(timezone ?? null);
   },
   async convert_time(raw) {
@@ -43589,6 +43619,12 @@ var HANDLERS = {
   },
   async timer_start(raw) {
     const { duration: duration3, label } = TimerStartArgs.parse(raw);
+    let cleanLabel;
+    try {
+      cleanLabel = acceptLabel(label);
+    } catch (err) {
+      return errorResult(err);
+    }
     let seconds;
     try {
       seconds = parseDuration2(duration3);
@@ -43601,9 +43637,9 @@ var HANDLERS = {
     const expiresAt = expiresAtRaw;
     const id = makeId();
     await withState(async (s2) => {
-      s2.timers[id] = { label: label ?? null, started_at: startedAt, expires_at: expiresAt, cancelled_at: null };
+      s2.timers[id] = { label: cleanLabel, started_at: startedAt, expires_at: expiresAt, cancelled_at: null };
     });
-    return JSON.stringify({ status: "ok", timer_id: id, label: label ?? null, duration_seconds: seconds, expires_at: expiresAt });
+    return JSON.stringify({ status: "ok", timer_id: id, label: cleanLabel, duration_seconds: seconds, expires_at: expiresAt });
   },
   async timer_check(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
@@ -43637,12 +43673,18 @@ var HANDLERS = {
   },
   async stopwatch_start(raw) {
     const { label } = StopwatchStartArgs.parse(raw);
+    let cleanLabel;
+    try {
+      cleanLabel = acceptLabel(label);
+    } catch (err) {
+      return errorResult(err);
+    }
     const startedAt = nowIso();
     const id = makeId();
     await withState(async (s2) => {
-      s2.stopwatches[id] = { label: label ?? null, started_at: startedAt, stopped_at: null };
+      s2.stopwatches[id] = { label: cleanLabel, started_at: startedAt, stopped_at: null };
     });
-    return JSON.stringify({ status: "ok", stopwatch_id: id, label: label ?? null });
+    return JSON.stringify({ status: "ok", stopwatch_id: id, label: cleanLabel });
   },
   async stopwatch_check(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
@@ -43677,6 +43719,12 @@ var HANDLERS = {
   },
   async alarm_set(raw) {
     const { when, label, timezone } = AlarmSetArgs.parse(raw);
+    let cleanLabel;
+    try {
+      cleanLabel = acceptLabel(label);
+    } catch (err) {
+      return errorResult(err);
+    }
     let fires;
     try {
       fires = parseAlarmTime(when, timezone ?? void 0);
@@ -43692,9 +43740,9 @@ var HANDLERS = {
     const firesAt = firesAtRaw;
     const id = makeId();
     await withState(async (s2) => {
-      s2.alarms[id] = { label: label ?? null, fires_at: firesAt, cancelled_at: null };
+      s2.alarms[id] = { label: cleanLabel, fires_at: firesAt, cancelled_at: null };
     });
-    return JSON.stringify({ status: "ok", alarm_id: id, label: label ?? null, fires_at: firesAt });
+    return JSON.stringify({ status: "ok", alarm_id: id, label: cleanLabel, fires_at: firesAt });
   },
   async alarm_check(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
