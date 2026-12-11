@@ -1,27 +1,56 @@
 // Cross-process lock for the state file.
 //
 // The lock is a file created with O_EXCL ("wx"). It holds the owner pid, a
-// random token and the creation time. A waiter takes over a lock when its owner
-// process no longer exists, or when the lock is older than the lease. A waiter
-// gives up after the wait limit with a clear error. Only the owner of the token
-// removes the lock.
+// random token and the creation time. A lock is stale when its owner process no
+// longer exists, or when the difference between its time and the clock is
+// larger than the lease in either direction (so a clock step back cannot make a
+// lock immortal). A waiter gives up after the wait limit with a clear error.
 //
-// Settings (milliseconds, from the environment):
-//   TIME_MCP_LOCK_TIMEOUT_MS  how long a caller waits for the lock (default 5000)
-//   TIME_MCP_LOCK_STALE_MS    the lease: an older lock is stale (default 30000)
+// Every removal of the lock (a stale break or an owner release) happens while
+// the remover holds a second file, the guard (`<lock>.guard`, also "wx"). The
+// remover judges the lock again under the guard, so two waiters can never both
+// break one stale lock, and a waiter can never remove a lock that a new owner
+// created after the first judgement. The guard is held for a few file
+// operations; a guard older than the lease is left by a crashed process and is
+// removed.
+//
+// Guarantee: while every holder finishes inside the lease, only one process at
+// a time holds the lock. A holder that pauses longer than the lease can lose the
+// lock to a waiter; it then sees the loss before its save and saves nothing.
+//
+// Settings (milliseconds, from the environment; a blank, non-numeric, zero or
+// negative value gives the default, and a value out of range is clamped):
+//   TIME_MCP_LOCK_TIMEOUT_MS  how long a caller waits for the lock (default 5000, 1 to 60000)
+//   TIME_MCP_LOCK_STALE_MS    the lease (default 30000, 1000 to 3600000)
 import { randomBytes } from "node:crypto";
-import { closeSync, linkSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { dirname } from "node:path";
 
-const DEFAULTS = { TIME_MCP_LOCK_TIMEOUT_MS: 5000, TIME_MCP_LOCK_STALE_MS: 30000 } as const;
+const SETTINGS = {
+  TIME_MCP_LOCK_TIMEOUT_MS: { def: 5000, min: 1, max: 60_000 },
+  TIME_MCP_LOCK_STALE_MS: { def: 30_000, min: 1000, max: 3_600_000 },
+} as const;
 const POLL_MIN_MS = 5;
 const POLL_MAX_MS = 25;
+const UNLINK_RETRIES = 10;
+const UNLINK_BACKOFF_MS = 10;
+// A create that fails with a permission error while no lock exists is retried for this long.
+const PERMISSION_GRACE_MS = 250;
 
-function setting(name: keyof typeof DEFAULTS): number {
+function setting(name: keyof typeof SETTINGS): number {
+  const { def, min, max } = SETTINGS[name];
   const raw = process.env[name]?.trim();
-  if (!raw) return DEFAULTS[name];
+  if (!raw) return def;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) throw new Error(`${name} must be a positive number of milliseconds, got '${raw}'`);
-  return n;
+  if (!Number.isFinite(n) || n <= 0) {
+    process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number of milliseconds; using ${def}\n`);
+    return def;
+  }
+  return Math.min(max, Math.max(min, n));
+}
+
+export function lockSettings(): { timeoutMs: number; staleMs: number } {
+  return { timeoutMs: setting("TIME_MCP_LOCK_TIMEOUT_MS"), staleMs: setting("TIME_MCP_LOCK_STALE_MS") };
 }
 
 interface LockInfo { pid: number; token: string; at: number }
@@ -43,7 +72,7 @@ function readInfo(path: string): LockInfo | null {
 }
 
 function isStale(held: LockInfo, staleMs: number): boolean {
-  if (Date.now() - held.at > staleMs) return true;
+  if (Math.abs(Date.now() - held.at) > staleMs) return true;
   return held.pid > 0 && !processAlive(held.pid);
 }
 
@@ -59,66 +88,113 @@ function processAlive(pid: number): boolean {
 
 const BUSY_CODES = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
 
-function tryCreate(path: string, info: LockInfo): boolean {
+/** True when created; false when busy. Throws on any other error. */
+function tryCreate(path: string, content: string): boolean {
   let fd: number;
   try {
     fd = openSync(path, "wx");
   } catch (err) {
-    // EEXIST: another process holds the lock. On Windows a lock file that its
-    // owner is removing gives EPERM, EACCES or EBUSY for a short time: wait too.
+    // EEXIST: another process holds the file. On Windows a file that its owner
+    // is removing gives EPERM, EACCES or EBUSY for a short time: wait too.
     if (BUSY_CODES.has((err as NodeJS.ErrnoException).code ?? "")) return false;
-    throw err;
+    throw new Error(`Cannot create the lock file ${path} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}); nothing was changed`, { cause: err });
   }
   try {
-    writeSync(fd, JSON.stringify(info));
+    writeSync(fd, content);
   } finally {
     closeSync(fd);
   }
   return true;
 }
 
-/** Remove a stale lock, but only the one that was judged stale. */
-function removeStale(path: string, judged: LockInfo): void {
-  const aside = `${path}.stale-${randomBytes(6).toString("hex")}`;
-  try {
-    renameSync(path, aside);
-  } catch {
-    return; // another waiter moved it first
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const pause = () => sleep(POLL_MIN_MS + Math.random() * (POLL_MAX_MS - POLL_MIN_MS));
+
+/** Remove a file. Transient Windows errors are retried a bounded number of times. */
+async function removeFile(path: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      unlinkSync(path);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      if (code === "ENOENT") return;
+      if (attempt < UNLINK_RETRIES - 1 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+        await sleep(UNLINK_BACKOFF_MS * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
   }
-  const moved = readInfo(aside);
-  if (moved && moved.token !== judged.token) {
-    // A new owner replaced the lock between the check and the move: put it back.
-    try { linkSync(aside, path); } catch { /* a newer lock exists; it wins */ }
-  }
-  try { unlinkSync(aside); } catch { /* already gone */ }
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Run fn while holding the guard of `lockPath`. Returns undefined when the guard was not free in time. */
+async function underGuard<T>(lockPath: string, staleMs: number, deadline: number, fn: () => T | Promise<T>): Promise<{ v: T } | undefined> {
+  const guard = `${lockPath}.guard`;
+  for (;;) {
+    if (tryCreate(guard, String(process.pid))) break;
+    const info = readInfo(guard);
+    if (info && Math.abs(Date.now() - info.at) > staleMs) {
+      // Left by a process that crashed while it held the guard.
+      try { unlinkSync(guard); } catch { /* another waiter removed it */ }
+      continue;
+    }
+    if (Date.now() >= deadline) return undefined;
+    await pause();
+  }
+  try {
+    return { v: await fn() };
+  } finally {
+    await removeFile(guard);
+  }
+}
+
+/** A function that tells whether this process still holds the lock. */
+export type StillHeld = () => boolean;
 
 /** Run fn while this process holds the lock file at `path`. */
-export async function withFileLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
-  const timeoutMs = setting("TIME_MCP_LOCK_TIMEOUT_MS");
-  const staleMs = setting("TIME_MCP_LOCK_STALE_MS");
+export async function withFileLock<T>(path: string, fn: (stillHeld: StillHeld) => Promise<T>): Promise<T> {
+  const { timeoutMs, staleMs } = lockSettings();
   const mine: LockInfo = { pid: process.pid, token: randomBytes(12).toString("hex"), at: Date.now() };
   const deadline = Date.now() + timeoutMs;
+  let permissionSince = 0;
   for (;;) {
     mine.at = Date.now();
-    if (tryCreate(path, mine)) break;
+    if (tryCreate(path, JSON.stringify(mine))) break;
     const held = readInfo(path);
+    if (!held && !existsSync(path)) {
+      // The create failed, but no lock exists: a folder without write permission
+      // fails the same way every time, a lock under removal clears at once.
+      permissionSince ||= Date.now();
+      if (Date.now() - permissionSince > PERMISSION_GRACE_MS) {
+        throw new Error(`Cannot create the lock file ${path} in ${dirname(path)} (permission denied); nothing was changed`);
+      }
+    } else {
+      permissionSince = 0;
+    }
     if (held && isStale(held, staleMs)) {
-      removeStale(path, held);
-    } else if (Date.now() >= deadline) {
+      // Judge again under the guard: only the lock that is still stale is removed.
+      const broke = await underGuard(path, staleMs, deadline, async () => {
+        const now = readInfo(path);
+        if (now && isStale(now, staleMs)) await removeFile(path);
+      });
+      if (broke) continue;
+    }
+    if (Date.now() >= deadline) {
       throw new Error(
         `The state file is locked by process ${held?.pid || "unknown"} (lock file ${path}); gave up after ${timeoutMs} ms. Nothing was changed.`,
       );
     }
-    await sleep(POLL_MIN_MS + Math.random() * (POLL_MAX_MS - POLL_MIN_MS));
+    await pause();
   }
+  const stillHeld: StillHeld = () => readInfo(path)?.token === mine.token;
   try {
-    return await fn();
+    return await fn(stillHeld);
   } finally {
-    if (readInfo(path)?.token === mine.token) {
-      try { unlinkSync(path); } catch { /* already gone */ }
-    }
+    // Release under the guard, so no waiter breaks the lock between the check and the removal.
+    const released = await underGuard(path, staleMs, Date.now() + timeoutMs, async () => {
+      if (stillHeld()) await removeFile(path);
+    });
+    if (!released) process.stderr.write(`time-mcp: could not release the lock file ${path}; it becomes stale after ${staleMs} ms\n`);
   }
 }

@@ -51,13 +51,20 @@ describe("loadState / saveState", () => {
     expect(s.alarms).toEqual({});
   });
 
-  it("drops unknown top-level keys on save (forward compat)", async () => {
+  it("keeps unknown top-level keys across saves (forward compat)", async () => {
     writeFileSync(join(tmp, "state.json"), JSON.stringify({ timers: {}, stopwatches: {}, alarms: {}, futureField: { hi: 1 } }));
     const { loadState, saveState } = await import("../src/state.js");
-    const s = await loadState();
-    await saveState(s);
+    for (let i = 0; i < 3; i++) await saveState(await loadState());
     const onDisk = JSON.parse(readFileSync(join(tmp, "state.json"), "utf8"));
-    expect("futureField" in onDisk).toBe(false);
+    expect(onDisk.futureField).toEqual({ hi: 1 });
+    expect(Object.keys(onDisk).sort()).toEqual(["alarms", "futureField", "stopwatches", "timers"]);
+  });
+
+  it("reads a state file that starts with a byte order mark", async () => {
+    const t = { label: "bom", started_at: "2030-01-01T00:00:00.000Z", expires_at: "2030-01-01T00:05:00.000Z", cancelled_at: null };
+    writeFileSync(join(tmp, "state.json"), "\uFEFF" + JSON.stringify({ timers: { bom00001: t }, stopwatches: {}, alarms: {} }));
+    const { loadState } = await import("../src/state.js");
+    expect(Object.keys((await loadState({ recoverCorrupt: true })).timers)).toEqual(["bom00001"]);
   });
 
   it("uses 2-space indent and preserves non-ASCII labels", async () => {

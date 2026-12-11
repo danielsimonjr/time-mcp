@@ -1,10 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DateTime } from "luxon";
 import { z } from "zod";
-import { withFileLock } from "./lock.js";
+import { withFileLock, type StillHeld } from "./lock.js";
 
 // ---------------------------------------------------------------------------
 // Zod schemas for record validation
@@ -72,7 +73,8 @@ function defaultState(): State {
 
 // Records that fail validation are not shown by any tool. They stay attached to
 // the loaded state and saveState writes them back unchanged, so no save loses them.
-type Unparsed = Record<Kind, Record<string, unknown>>;
+// Unknown top-level keys (from a newer version) are kept the same way.
+interface Unparsed { records: Record<Kind, Record<string, unknown>>; extra: Record<string, unknown> }
 const unparsedOf = new WeakMap<State, Unparsed>();
 
 const SCHEMAS: Record<Kind, z.ZodType<unknown>> = {
@@ -154,7 +156,8 @@ export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promis
   if (raw === null) return out;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    // A byte order mark (written by some editors) is not part of the JSON text.
+    parsed = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
   } catch (err) {
     const why = (err as Error).message;
     if (!opts.recoverCorrupt) {
@@ -166,31 +169,42 @@ export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promis
     process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})\n`);
     return out;
   }
-  const kept: Unparsed = { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() };
+  const kept: Unparsed = { records: { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() }, extra: emptyMap() };
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const p = parsed as Record<string, unknown>;
     for (const kind of KINDS) {
-      parseRecords(Object.hasOwn(p, kind) ? p[kind] : undefined, kind, out[kind], kept[kind]);
+      parseRecords(Object.hasOwn(p, kind) ? p[kind] : undefined, kind, out[kind], kept.records[kind]);
+    }
+    for (const [key, val] of Object.entries(p)) {
+      if (!(KINDS as ReadonlyArray<string>).includes(key)) kept.extra[key] = val;
     }
   }
   unparsedOf.set(out, kept);
   return out;
 }
 
-export async function saveState(state: State): Promise<void> {
+/**
+ * Write the state to a new temporary file, then rename it over the state file.
+ * With `stillHeld`, the lock is checked again just before the rename; a lost
+ * lock throws and nothing is saved.
+ */
+export async function saveState(state: State, stillHeld?: StillHeld): Promise<void> {
   const dir = stateDir();
   mkdirSync(dir, { recursive: true });
-  // Known keys only: unknown top-level fields are dropped. Kept malformed records go back unchanged.
+  // Unknown top-level keys and kept malformed records go back unchanged.
   const kept = unparsedOf.get(state);
-  const trimmed = {} as Record<Kind, Record<string, unknown>>;
+  const out: Record<string, unknown> = Object.assign(emptyMap<unknown>(), kept?.extra);
   for (const kind of KINDS) {
-    trimmed[kind] = Object.assign(emptyMap<unknown>(), kept?.[kind], state[kind]);
+    out[kind] = Object.assign(emptyMap<unknown>(), kept?.records[kind], state[kind]);
   }
-  const tmp = join(dir, `.state-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
+  const tmp = join(dir, `.state-${randomBytes(12).toString("hex")}.tmp`);
   const target = stateFile();
   try {
-    writeFileSync(tmp, JSON.stringify(trimmed, null, 2), { encoding: "utf8" });
+    writeFileSync(tmp, JSON.stringify(out, null, 2), { encoding: "utf8", flag: "wx" });
     for (let attempt = 0; ; attempt++) {
+      if (stillHeld && !stillHeld()) {
+        throw new Error("The state file lock was lost to another process (the lease ran out); nothing was saved");
+      }
       try {
         renameSync(tmp, target);
         return;
@@ -211,6 +225,8 @@ export async function saveState(state: State): Promise<void> {
 }
 
 let queue: Promise<unknown> = Promise.resolve();
+// Set while a withState step runs: a nested call would wait for itself.
+const inStep = new AsyncLocalStorage<boolean>();
 
 /**
  * Load, change and save the state as one step. An in-process queue orders the
@@ -221,12 +237,13 @@ export async function withState<T>(
   fn: (s: State) => Promise<T> | T,
   opts: { saveIf?: (result: T) => boolean } = {},
 ): Promise<T> {
+  if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
   const next = queue.then(async () => {
     mkdirSync(stateDir(), { recursive: true });
-    return withFileLock(`${stateFile()}.lock`, async () => {
+    return withFileLock(`${stateFile()}.lock`, async (stillHeld) => {
       const s = await loadState({ recoverCorrupt: true });
-      const result = await fn(s);
-      if (!opts.saveIf || opts.saveIf(result)) await saveState(s);
+      const result = await inStep.run(true, () => fn(s));
+      if (!opts.saveIf || opts.saveIf(result)) await saveState(s, stillHeld);
       return result;
     });
   });

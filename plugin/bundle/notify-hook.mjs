@@ -6516,7 +6516,9 @@ function friendlyDateTime(dateTimeish) {
 }
 
 // src/state.ts
-import { mkdirSync, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { mkdirSync, readFileSync as readFileSync2, renameSync, unlinkSync as unlinkSync2, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -25388,16 +25390,31 @@ function date4(params) {
 
 // src/lock.ts
 import { randomBytes } from "node:crypto";
-import { closeSync, linkSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
-var DEFAULTS = { TIME_MCP_LOCK_TIMEOUT_MS: 5e3, TIME_MCP_LOCK_STALE_MS: 3e4 };
+import { closeSync, existsSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { dirname } from "node:path";
+var SETTINGS = {
+  TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
+  TIME_MCP_LOCK_STALE_MS: { def: 3e4, min: 1e3, max: 36e5 }
+};
 var POLL_MIN_MS = 5;
 var POLL_MAX_MS = 25;
+var UNLINK_RETRIES = 10;
+var UNLINK_BACKOFF_MS = 10;
+var PERMISSION_GRACE_MS = 250;
 function setting(name) {
+  const { def, min, max } = SETTINGS[name];
   const raw = process.env[name]?.trim();
-  if (!raw) return DEFAULTS[name];
+  if (!raw) return def;
   const n2 = Number(raw);
-  if (!Number.isFinite(n2) || n2 <= 0) throw new Error(`${name} must be a positive number of milliseconds, got '${raw}'`);
-  return n2;
+  if (!Number.isFinite(n2) || n2 <= 0) {
+    process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number of milliseconds; using ${def}
+`);
+    return def;
+  }
+  return Math.min(max, Math.max(min, n2));
+}
+function lockSettings() {
+  return { timeoutMs: setting("TIME_MCP_LOCK_TIMEOUT_MS"), staleMs: setting("TIME_MCP_LOCK_STALE_MS") };
 }
 function readInfo(path) {
   try {
@@ -25413,7 +25430,7 @@ function readInfo(path) {
   }
 }
 function isStale(held, staleMs) {
-  if (Date.now() - held.at > staleMs) return true;
+  if (Math.abs(Date.now() - held.at) > staleMs) return true;
   return held.pid > 0 && !processAlive(held.pid);
 }
 function processAlive(pid) {
@@ -25426,68 +25443,100 @@ function processAlive(pid) {
   }
 }
 var BUSY_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
-function tryCreate(path, info) {
+function tryCreate(path, content) {
   let fd;
   try {
     fd = openSync(path, "wx");
   } catch (err) {
     if (BUSY_CODES.has(err.code ?? "")) return false;
-    throw err;
+    throw new Error(`Cannot create the lock file ${path} (${err.code ?? err.message}); nothing was changed`, { cause: err });
   }
   try {
-    writeSync(fd, JSON.stringify(info));
+    writeSync(fd, content);
   } finally {
     closeSync(fd);
   }
   return true;
 }
-function removeStale(path, judged) {
-  const aside = `${path}.stale-${randomBytes(6).toString("hex")}`;
-  try {
-    renameSync(path, aside);
-  } catch {
-    return;
-  }
-  const moved = readInfo(aside);
-  if (moved && moved.token !== judged.token) {
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var pause = () => sleep(POLL_MIN_MS + Math.random() * (POLL_MAX_MS - POLL_MIN_MS));
+async function removeFile(path) {
+  for (let attempt = 0; ; attempt++) {
     try {
-      linkSync(aside, path);
-    } catch {
+      unlinkSync(path);
+      return;
+    } catch (err) {
+      const code = err.code ?? "";
+      if (code === "ENOENT") return;
+      if (attempt < UNLINK_RETRIES - 1 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
+        await sleep(UNLINK_BACKOFF_MS * (attempt + 1));
+        continue;
+      }
+      throw err;
     }
   }
+}
+async function underGuard(lockPath, staleMs, deadline, fn) {
+  const guard = `${lockPath}.guard`;
+  for (; ; ) {
+    if (tryCreate(guard, String(process.pid))) break;
+    const info = readInfo(guard);
+    if (info && Math.abs(Date.now() - info.at) > staleMs) {
+      try {
+        unlinkSync(guard);
+      } catch {
+      }
+      continue;
+    }
+    if (Date.now() >= deadline) return void 0;
+    await pause();
+  }
   try {
-    unlinkSync(aside);
-  } catch {
+    return { v: await fn() };
+  } finally {
+    await removeFile(guard);
   }
 }
-var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function withFileLock(path, fn) {
-  const timeoutMs = setting("TIME_MCP_LOCK_TIMEOUT_MS");
-  const staleMs = setting("TIME_MCP_LOCK_STALE_MS");
+  const { timeoutMs, staleMs } = lockSettings();
   const mine = { pid: process.pid, token: randomBytes(12).toString("hex"), at: Date.now() };
   const deadline = Date.now() + timeoutMs;
+  let permissionSince = 0;
   for (; ; ) {
     mine.at = Date.now();
-    if (tryCreate(path, mine)) break;
+    if (tryCreate(path, JSON.stringify(mine))) break;
     const held = readInfo(path);
+    if (!held && !existsSync(path)) {
+      permissionSince ||= Date.now();
+      if (Date.now() - permissionSince > PERMISSION_GRACE_MS) {
+        throw new Error(`Cannot create the lock file ${path} in ${dirname(path)} (permission denied); nothing was changed`);
+      }
+    } else {
+      permissionSince = 0;
+    }
     if (held && isStale(held, staleMs)) {
-      removeStale(path, held);
-    } else if (Date.now() >= deadline) {
+      const broke2 = await underGuard(path, staleMs, deadline, async () => {
+        const now2 = readInfo(path);
+        if (now2 && isStale(now2, staleMs)) await removeFile(path);
+      });
+      if (broke2) continue;
+    }
+    if (Date.now() >= deadline) {
       throw new Error(
         `The state file is locked by process ${held?.pid || "unknown"} (lock file ${path}); gave up after ${timeoutMs} ms. Nothing was changed.`
       );
     }
-    await sleep(POLL_MIN_MS + Math.random() * (POLL_MAX_MS - POLL_MIN_MS));
+    await pause();
   }
+  const stillHeld = () => readInfo(path)?.token === mine.token;
   try {
-    return await fn();
+    return await fn(stillHeld);
   } finally {
-    if (readInfo(path)?.token === mine.token) {
-      try {
-        unlinkSync(path);
-      } catch {
-      }
-    }
+    const released = await underGuard(path, staleMs, Date.now() + timeoutMs, async () => {
+      if (stillHeld()) await removeFile(path);
+    });
+    if (!released) process.stderr.write(`time-mcp: could not release the lock file ${path}; it becomes stale after ${staleMs} ms
+`);
   }
 }
 
@@ -25580,7 +25629,7 @@ async function loadState(opts = {}) {
   if (raw === null) return out;
   let parsed;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw.charCodeAt(0) === 65279 ? raw.slice(1) : raw);
   } catch (err) {
     const why = err.message;
     if (!opts.recoverCorrupt) {
@@ -25589,36 +25638,42 @@ async function loadState(opts = {}) {
       return out;
     }
     const backup = `${path}.corrupted.${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
-    renameSync2(path, backup);
+    renameSync(path, backup);
     process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})
 `);
     return out;
   }
-  const kept = { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() };
+  const kept = { records: { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() }, extra: emptyMap() };
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const p = parsed;
     for (const kind of KINDS) {
-      parseRecords(Object.hasOwn(p, kind) ? p[kind] : void 0, kind, out[kind], kept[kind]);
+      parseRecords(Object.hasOwn(p, kind) ? p[kind] : void 0, kind, out[kind], kept.records[kind]);
+    }
+    for (const [key, val] of Object.entries(p)) {
+      if (!KINDS.includes(key)) kept.extra[key] = val;
     }
   }
   unparsedOf.set(out, kept);
   return out;
 }
-async function saveState(state) {
+async function saveState(state, stillHeld) {
   const dir = stateDir();
   mkdirSync(dir, { recursive: true });
   const kept = unparsedOf.get(state);
-  const trimmed = {};
+  const out = Object.assign(emptyMap(), kept?.extra);
   for (const kind of KINDS) {
-    trimmed[kind] = Object.assign(emptyMap(), kept?.[kind], state[kind]);
+    out[kind] = Object.assign(emptyMap(), kept?.records[kind], state[kind]);
   }
-  const tmp = join(dir, `.state-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
+  const tmp = join(dir, `.state-${randomBytes2(12).toString("hex")}.tmp`);
   const target = stateFile();
   try {
-    writeFileSync(tmp, JSON.stringify(trimmed, null, 2), { encoding: "utf8" });
+    writeFileSync(tmp, JSON.stringify(out, null, 2), { encoding: "utf8", flag: "wx" });
     for (let attempt = 0; ; attempt++) {
+      if (stillHeld && !stillHeld()) {
+        throw new Error("The state file lock was lost to another process (the lease ran out); nothing was saved");
+      }
       try {
-        renameSync2(tmp, target);
+        renameSync(tmp, target);
         return;
       } catch (err) {
         const code = err.code ?? "";
@@ -25640,13 +25695,15 @@ async function saveState(state) {
   }
 }
 var queue = Promise.resolve();
+var inStep = new AsyncLocalStorage();
 async function withState(fn, opts = {}) {
+  if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
   const next = queue.then(async () => {
     mkdirSync(stateDir(), { recursive: true });
-    return withFileLock(`${stateFile()}.lock`, async () => {
+    return withFileLock(`${stateFile()}.lock`, async (stillHeld) => {
       const s2 = await loadState({ recoverCorrupt: true });
-      const result = await fn(s2);
-      if (!opts.saveIf || opts.saveIf(result)) await saveState(s2);
+      const result = await inStep.run(true, () => fn(s2));
+      if (!opts.saveIf || opts.saveIf(result)) await saveState(s2, stillHeld);
       return result;
     });
   });
