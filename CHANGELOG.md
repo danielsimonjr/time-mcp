@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-11
+
+### Fixed
+
+- **The cut of a long text ends at a grapheme boundary.** A text of more than 200 code points was cut at the 200th code point, after the cleaner had kept the zero-width joiner (U+200D) or the variation selector (U+FE0F) of an emoji sequence. The result could end with a joiner or a selector before the `...`, or with half of a sequence (a family, a keycap, a flag, a skin tone, a letter with its marks). The cut now takes the last grapheme boundary that leaves at most 200 code points. A first grapheme of more than 200 code points is dropped, and the result is `...`. This applies to every tool result, the hook output and the log lines.
+
 ## [0.6.0] - 2026-12-11
 
 ### Security

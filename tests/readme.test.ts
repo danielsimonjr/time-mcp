@@ -52,3 +52,10 @@ describe("the newer-format text matches the code", () => {
     expect(flat).not.toContain("by every tool and by the hook with one message");
   });
 });
+
+describe("the README states the cut rule of printable", () => {
+  it("names the grapheme boundary, the limit and the oversized grapheme", () => {
+    expect(flat).toContain("cut at the last grapheme boundary that leaves at most 200 characters, and ends with `...`");
+    expect(flat).toContain("A first grapheme above 200 characters is dropped, and the result is `...`");
+  });
+});

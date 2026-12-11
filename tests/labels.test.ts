@@ -186,3 +186,46 @@ describe("D2: every read tool cleans what it prints", () => {
     expect(readdirSync(tmp)).toEqual(["state.json"]);
   });
 });
+
+describe("the cut at 200 code points ends at a grapheme boundary in the tool results", () => {
+  const A = (n: number) => "a".repeat(n);
+  const COUPLE = "\u{1F468}\u200D\u{1F469}"; // man, joiner, woman: 3 code points
+  const KEYCAP = "1\uFE0F\u20E3"; // 3 code points
+  const iso = (ms: number) => new Date(Date.now() + ms).toISOString();
+  const timer = (label: string | null) => ({ label, started_at: iso(-1000), expires_at: iso(60_000), cancelled_at: null });
+
+  it("timer_check repeats an id of 202 code points up to a boundary, with no dangling joiner", async () => {
+    const id = `${A(198)}${COUPLE}b`; // 202 code points, not a valid id
+    expect([...id]).toHaveLength(202);
+    const r = await call("timer_check", { timer_id: id });
+    expect(r).toEqual({ status: "error", error: `Timer '${A(198)}...' not found` });
+  });
+
+  it("timer_check repeats an id that holds a keycap over the cut with no bare selector", async () => {
+    const id = `${A(198)}${KEYCAP}b`;
+    const r = await call("timer_check", { timer_id: id });
+    expect(r).toEqual({ status: "error", error: `Timer '${A(198)}...' not found` });
+  });
+
+  it("timer_list and timer_check print a label from the state file up to a boundary", async () => {
+    writeFileSync(join(tmp, "state.json"), JSON.stringify({
+      timers: {
+        tjoin001: timer(`${A(198)}${COUPLE}${"b".repeat(5)}`),
+        tkeyc001: timer(`${A(198)}${KEYCAP}${"b".repeat(5)}`),
+        tflag001: timer(`${A(199)}\u{1F1FA}\u{1F1F8}${"b".repeat(5)}`),
+        theart01: timer(`${A(198)}\u2764\uFE0F${"b".repeat(5)}`),
+      },
+      stopwatches: {},
+      alarms: {},
+    }));
+    const listed = await call("timer_list", {});
+    const byId = Object.fromEntries((listed.timers as Array<{ timer_id: string; label: string }>).map((t) => [t.timer_id, t.label]));
+    expect(byId).toEqual({
+      tjoin001: `${A(198)}...`,
+      tkeyc001: `${A(198)}...`,
+      tflag001: `${A(199)}...`,
+      theart01: `${A(198)}\u2764\uFE0F...`, // the whole emoji fits: it is kept with its selector
+    });
+    expect((await call("timer_check", { timer_id: "tjoin001" })).timer.label).toBe(`${A(198)}...`);
+  });
+});

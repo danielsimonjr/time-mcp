@@ -18,16 +18,28 @@ var __export = (target, all) => {
 function sanitizeText(s2) {
   return s2.replace(UNSAFE_RE, " ");
 }
+function cutAtGrapheme(text) {
+  graphemes ??= new Intl.Segmenter("en", { granularity: "grapheme" });
+  let kept = "";
+  let count = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    count += [...segment].length;
+    if (count > MAX_LABEL_LENGTH) break;
+    kept += segment;
+  }
+  return kept;
+}
 function printable(s2) {
   const head = [];
   for (const ch of s2) {
     head.push(ch);
-    if (head.length > MAX_LABEL_LENGTH) break;
+    if (head.length > MAX_LABEL_LENGTH + 1) break;
   }
   const clean = [...sanitizeText(head.join(""))];
-  return head.length > MAX_LABEL_LENGTH ? `${clean.slice(0, MAX_LABEL_LENGTH).join("")}...` : clean.join("");
+  if (head.length <= MAX_LABEL_LENGTH) return clean.join("");
+  return `${cutAtGrapheme(clean.slice(0, MAX_LABEL_LENGTH + 1).join(""))}...`;
 }
-var PICTOGRAPH, FORBIDDEN, UNSAFE_RE, MAX_LABEL_LENGTH;
+var PICTOGRAPH, FORBIDDEN, UNSAFE_RE, MAX_LABEL_LENGTH, graphemes;
 var init_text = __esm({
   "src/text.ts"() {
     "use strict";

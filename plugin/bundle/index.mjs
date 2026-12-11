@@ -40074,14 +40074,27 @@ function acceptLabel(label) {
   }
   return printable(label);
 }
+var graphemes;
+function cutAtGrapheme(text) {
+  graphemes ??= new Intl.Segmenter("en", { granularity: "grapheme" });
+  let kept = "";
+  let count = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    count += [...segment].length;
+    if (count > MAX_LABEL_LENGTH) break;
+    kept += segment;
+  }
+  return kept;
+}
 function printable(s2) {
   const head = [];
   for (const ch of s2) {
     head.push(ch);
-    if (head.length > MAX_LABEL_LENGTH) break;
+    if (head.length > MAX_LABEL_LENGTH + 1) break;
   }
   const clean = [...sanitizeText(head.join(""))];
-  return head.length > MAX_LABEL_LENGTH ? `${clean.slice(0, MAX_LABEL_LENGTH).join("")}...` : clean.join("");
+  if (head.length <= MAX_LABEL_LENGTH) return clean.join("");
+  return `${cutAtGrapheme(clean.slice(0, MAX_LABEL_LENGTH + 1).join(""))}...`;
 }
 function printableLabel(label) {
   return label === null ? null : printable(label);
@@ -44390,7 +44403,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 var PKG_VERSION = (() => {
   try {
-    return "0.6.0";
+    return "0.6.1";
   } catch {
     const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
     return JSON.parse(readFileSync2(resolve(root, "package.json"), "utf8")).version;
