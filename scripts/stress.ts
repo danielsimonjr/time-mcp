@@ -33,7 +33,7 @@ const LOGS = mkdtempSync(join(tmpdir(), "time-mcp-stresslogs-"));
 
 function runChild(dir: string, tag: string, killAfterMs: number | null, log: string): Promise<number | null> {
   return new Promise((done) => {
-    const env: Record<string, string | undefined> = { ...process.env, TIME_MCP_STATE_DIR: dir };
+    const env: Record<string, string | undefined> = { ...process.env, TIME_MCP_STATE_DIR: dir, TIME_MCP_TEST_ROUNDS: "1" };
     if (clock) env.TIME_MCP_TEST_CLOCK_STEP = "1";
     const t0 = performance.now();
     const child = spawn(process.execPath, [CHILD, tag, String(count)], { env, stdio: ["ignore", "ignore", "pipe"], timeout: CHILD_TIMEOUT_MS });
@@ -56,6 +56,8 @@ function reason(log: string): string {
 let failed = 0;
 let exits = 0;
 let lostRuns = 0;
+const rounds: number[] = [];
+const pct = (q: number) => { const s = [...rounds].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0; };
 const times: number[] = [];
 for (let run = 0; run < runs; run++) {
   const dir = mkdtempSync(join(tmpdir(), "time-mcp-stress-"));
@@ -82,7 +84,10 @@ for (let run = 0; run < runs; run++) {
       exits++;
       problems.push(`EXIT writer p${p}: exit ${codes[p]}, ${n} of ${count}: ${reason(logOf(p))} (log ${logOf(p)})`);
     } else if (p !== victim && n !== count) problems.push(`LOST writer p${p}: exit 0 but ${n} of ${count}`);
-    else rmSync(logOf(p), { force: true });
+    // Rounds lost before each committed change of this writer.
+    const list = /ROUNDS ([\d,]*)/.exec(readFileSync(logOf(p), "utf8"))?.[1] ?? "";
+    for (const r of list.split(",").filter(Boolean)) rounds.push(Number(r));
+    if (p === victim || (codes[p] === 0 && n === count)) rmSync(logOf(p), { force: true });
   }
   const files = readdirSync(dir);
   const revs = files.filter((f) => /^state\.r\d+\.json$/.test(f)).length;
@@ -102,7 +107,7 @@ for (let run = 0; run < runs; run++) {
 times.sort((a, b) => a - b);
 console.log(
   `procs ${procs} x ${count}${kill ? ", one killed" : ""}${clock ? ", clock steps" : ""}: ${runs - failed} of ${runs} runs pass; ` +
-    `${lostRuns} runs with a lost update or litter, ${exits} writer exits; run time median ${times[runs >> 1].toFixed(0)} ms, max ${times[runs - 1].toFixed(0)} ms`,
+    `${lostRuns} runs with a lost update or litter, ${exits} writer exits; rounds lost per change median ${pct(0.5)}, p99 ${pct(0.99)}, max ${pct(1)}; run time median ${times[runs >> 1].toFixed(0)} ms, max ${times[runs - 1].toFixed(0)} ms`,
 );
 if (readdirSync(LOGS).length === 0) rmdirSync(LOGS);
 else console.log(`writer logs: ${LOGS}`);

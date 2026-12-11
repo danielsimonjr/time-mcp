@@ -283,6 +283,9 @@ function toDoc(state: State): Record<string, unknown> {
   return out;
 }
 
+/** Rounds lost before each committed change (recorded only with TIME_MCP_TEST_ROUNDS, for the stress). */
+export const roundsLost: number[] = [];
+
 /** Thrown when other writers won every attempt until the bound. Nothing was changed. */
 export class BusyError extends Error {}
 
@@ -305,12 +308,16 @@ async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: 
       pausePoint("read");
       const result = await step(cur.state);
       if (!save(result)) return result;
-      if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
-      if (performance.now() >= deadline) {
-        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
+      if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) {
+        if (process.env.TIME_MCP_TEST_ROUNDS) roundsLost.push(attempt);
+        return result;
       }
-      if (attempt >= 1 && !myTurn) myTurn = takeTurn(dir);
-      await sleep(Math.random() * Math.min(50, 2 ** attempt));
+      if (performance.now() >= deadline) {
+        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed, and the call is safe to repeat`);
+      }
+      // A writer that lost asks for the turn at once; waits grow with consecutive losses (at most 100 ms).
+      if (!myTurn) myTurn = takeTurn(dir);
+      await sleep(Math.random() * Math.min(100, 4 * 2 ** attempt));
     }
   } finally {
     if (myTurn) releaseTurn(dir);
@@ -344,18 +351,21 @@ export async function withState<T>(
   opts: { saveIf?: (result: T) => boolean; timeoutMs?: number } = {},
 ): Promise<T> {
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
-  const next = queue.then(() =>
-    commitLoop(
-      (s) => {
-        // Before fn: fn sees only records inside the retention period, and the
-        // hook never shows a record that finished longer ago than that.
-        pruneFinished(s, Date.now());
-        return inStep.run(true, () => fn(s));
-      },
-      (result) => !opts.saveIf || opts.saveIf(result),
-      opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS"),
-    ),
+  const run = () => commitLoop(
+    (s) => {
+      // Before fn: fn sees only records inside the retention period, and the
+      // hook never shows a record that finished longer ago than that.
+      pruneFinished(s, Date.now());
+      return inStep.run(true, () => fn(s));
+    },
+    (result) => !opts.saveIf || opts.saveIf(result),
+    opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS"),
   );
+  // One more bound before the error reaches the caller: a BusyError changed nothing.
+  const next = queue.then(() => run().catch((err) => {
+    if (err instanceof BusyError) return run();
+    throw err;
+  }));
   queue = next.catch(() => undefined); // don't poison the queue
   return next as Promise<T>;
 }

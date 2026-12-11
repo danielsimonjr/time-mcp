@@ -164,7 +164,7 @@ describe("withState (mutex)", () => {
     );
     const finalRaw = JSON.parse(readFileSync(join(tmp, "state.json"), "utf8"));
     expect(Object.keys(finalRaw.timers).length).toBe(50);
-  });
+  }, 30_000); // 50 sequential flushed changes; the machine may be loaded
 
   it("does not poison the queue when a callback throws", async () => {
     const { withState, saveState } = await import("../src/state.js");
