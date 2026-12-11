@@ -132,8 +132,8 @@ describe("single clock read in timer_cancel", () => {
     await withState((s) => {
       s.timers[id] = {
         label: "past",
-        started_at: "2020-01-01T00:00:00.000Z",
-        expires_at: "2020-01-01T00:01:00.000Z",
+        started_at: new Date(Date.now() - 120_000).toISOString(),
+        expires_at: new Date(Date.now() - 60_000).toISOString(),
         cancelled_at: null,
       };
     });

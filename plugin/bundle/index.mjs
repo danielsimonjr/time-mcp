@@ -40362,6 +40362,46 @@ async function saveState(state, stillHeld) {
     throw err;
   }
 }
+var RETENTION = {
+  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
+  TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
+};
+function positive(name) {
+  const { def, max } = RETENTION[name];
+  const n2 = Number(process.env[name]?.trim() || NaN);
+  if (!Number.isFinite(n2) || n2 < 1) return def;
+  return Math.min(max, Math.floor(n2));
+}
+function retentionSettings() {
+  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
+}
+function finishedAt(kind, r) {
+  const str = (v) => typeof v === "string" ? v : null;
+  if (kind === "stopwatches") return str(r.stopped_at);
+  return str(r.cancelled_at) ?? str(kind === "timers" ? r.expires_at : r.fires_at);
+}
+function pruneFinished(state, now3) {
+  const limit = now3 - retentionSettings().retentionDays * 864e5;
+  for (const kind of KINDS) {
+    const map2 = state[kind];
+    for (const id of Object.keys(map2)) {
+      const at = finishedAt(kind, map2[id]);
+      if (at !== null && DateTime.fromISO(at).toMillis() < limit) delete map2[id];
+    }
+  }
+}
+var RecordLimitError = class extends Error {
+};
+function addRecord(state, kind, id, record2) {
+  const { maxRecords } = retentionSettings();
+  const count = KINDS.reduce((n2, k) => n2 + Object.keys(state[k]).length, 0);
+  if (count >= maxRecords) {
+    throw new RecordLimitError(
+      `The state file holds ${count} records, the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}); cancel or stop old ones, or wait until finished ones are removed`
+    );
+  }
+  state[kind][id] = record2;
+}
 var queue = Promise.resolve();
 var inStep = new AsyncLocalStorage();
 async function withState(fn, opts = {}) {
@@ -40370,6 +40410,7 @@ async function withState(fn, opts = {}) {
     mkdirSync(stateDir(), { recursive: true });
     return withFileLock(`${stateFile()}.lock`, async (stillHeld) => {
       const s2 = await loadState({ recoverCorrupt: true });
+      pruneFinished(s2, Date.now());
       const result = await inStep.run(true, () => fn(s2));
       if (!opts.saveIf || opts.saveIf(result)) await saveState(s2, stillHeld);
       return result;
@@ -43708,9 +43749,14 @@ var HANDLERS = {
     if (!expiresAtRaw) throw new Error("DateTime.utc().plus().toISO() returned null \u2014 Luxon internal error");
     const expiresAt = expiresAtRaw;
     const id = makeId();
-    await withState(async (s2) => {
-      s2.timers[id] = { label: cleanLabel, started_at: startedAt, expires_at: expiresAt, cancelled_at: null };
-    });
+    try {
+      await withState(async (s2) => {
+        addRecord(s2, "timers", id, { label: cleanLabel, started_at: startedAt, expires_at: expiresAt, cancelled_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
     return JSON.stringify({ status: "ok", timer_id: id, label: cleanLabel, duration_seconds: seconds, expires_at: expiresAt });
   },
   async timer_check(raw) {
@@ -43753,9 +43799,14 @@ var HANDLERS = {
     }
     const startedAt = nowIso();
     const id = makeId();
-    await withState(async (s2) => {
-      s2.stopwatches[id] = { label: cleanLabel, started_at: startedAt, stopped_at: null };
-    });
+    try {
+      await withState(async (s2) => {
+        addRecord(s2, "stopwatches", id, { label: cleanLabel, started_at: startedAt, stopped_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
     return JSON.stringify({ status: "ok", stopwatch_id: id, label: cleanLabel });
   },
   async stopwatch_check(raw) {
@@ -43811,9 +43862,14 @@ var HANDLERS = {
     if (!firesAtRaw) throw new Error("fires.toUTC().toISO() returned null \u2014 Luxon internal error");
     const firesAt = firesAtRaw;
     const id = makeId();
-    await withState(async (s2) => {
-      s2.alarms[id] = { label: cleanLabel, fires_at: firesAt, cancelled_at: null };
-    });
+    try {
+      await withState(async (s2) => {
+        addRecord(s2, "alarms", id, { label: cleanLabel, fires_at: firesAt, cancelled_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
     return JSON.stringify({ status: "ok", alarm_id: id, label: cleanLabel, fires_at: firesAt });
   },
   async alarm_check(raw) {

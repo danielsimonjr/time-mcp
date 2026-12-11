@@ -224,6 +224,64 @@ export async function saveState(state: State, stillHeld?: StillHeld): Promise<vo
   }
 }
 
+// Retention and size (from the environment; a blank, non-numeric or
+// non-positive value gives the default):
+//   TIME_MCP_RETENTION_DAYS  finished records older than this are removed on the next change (default 30)
+//   TIME_MCP_MAX_RECORDS     the most valid records the state file holds (default 10000)
+const RETENTION = {
+  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
+  TIME_MCP_MAX_RECORDS: { def: 10000, max: 1_000_000 },
+} as const;
+
+function positive(name: keyof typeof RETENTION): number {
+  const { def, max } = RETENTION[name];
+  const n = Number(process.env[name]?.trim() || NaN);
+  if (!Number.isFinite(n) || n < 1) return def;
+  return Math.min(max, Math.floor(n));
+}
+
+export function retentionSettings(): { retentionDays: number; maxRecords: number } {
+  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
+}
+
+/**
+ * The time a record finished, or null while it runs. A timer or alarm finishes
+ * when it is cancelled, or else at its expiry or fire time (also without a
+ * notification, so a setup without the hook does not grow for ever).
+ */
+function finishedAt(kind: Kind, r: Record<string, unknown>): string | null {
+  const str = (v: unknown) => (typeof v === "string" ? v : null);
+  if (kind === "stopwatches") return str(r.stopped_at);
+  return str(r.cancelled_at) ?? str(kind === "timers" ? r.expires_at : r.fires_at);
+}
+
+/** Remove valid finished records older than the retention period. Kept malformed records stay. */
+function pruneFinished(state: State, now: number): void {
+  const limit = now - retentionSettings().retentionDays * 86_400_000;
+  for (const kind of KINDS) {
+    const map = state[kind] as Record<string, Record<string, unknown>>;
+    for (const id of Object.keys(map)) {
+      const at = finishedAt(kind, map[id]);
+      if (at !== null && DateTime.fromISO(at).toMillis() < limit) delete map[id];
+    }
+  }
+}
+
+/** Thrown when a new record would pass TIME_MCP_MAX_RECORDS. */
+export class RecordLimitError extends Error {}
+
+/** Add a new record, or throw RecordLimitError when the state holds the most records allowed. */
+export function addRecord<K extends Kind>(state: State, kind: K, id: string, record: State[K][string]): void {
+  const { maxRecords } = retentionSettings();
+  const count = KINDS.reduce((n, k) => n + Object.keys(state[k]).length, 0);
+  if (count >= maxRecords) {
+    throw new RecordLimitError(
+      `The state file holds ${count} records, the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}); cancel or stop old ones, or wait until finished ones are removed`,
+    );
+  }
+  (state[kind] as Record<string, unknown>)[id] = record;
+}
+
 let queue: Promise<unknown> = Promise.resolve();
 // Set while a withState step runs: a nested call would wait for itself.
 const inStep = new AsyncLocalStorage<boolean>();
@@ -242,6 +300,7 @@ export async function withState<T>(
     mkdirSync(stateDir(), { recursive: true });
     return withFileLock(`${stateFile()}.lock`, async (stillHeld) => {
       const s = await loadState({ recoverCorrupt: true });
+      pruneFinished(s, Date.now());
       const result = await inStep.run(true, () => fn(s));
       if (!opts.saveIf || opts.saveIf(result)) await saveState(s, stillHeld);
       return result;

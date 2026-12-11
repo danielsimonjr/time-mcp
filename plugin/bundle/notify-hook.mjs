@@ -25694,6 +25694,34 @@ async function saveState(state, stillHeld) {
     throw err;
   }
 }
+var RETENTION = {
+  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
+  TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
+};
+function positive(name) {
+  const { def, max } = RETENTION[name];
+  const n2 = Number(process.env[name]?.trim() || NaN);
+  if (!Number.isFinite(n2) || n2 < 1) return def;
+  return Math.min(max, Math.floor(n2));
+}
+function retentionSettings() {
+  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
+}
+function finishedAt(kind, r) {
+  const str = (v) => typeof v === "string" ? v : null;
+  if (kind === "stopwatches") return str(r.stopped_at);
+  return str(r.cancelled_at) ?? str(kind === "timers" ? r.expires_at : r.fires_at);
+}
+function pruneFinished(state, now2) {
+  const limit = now2 - retentionSettings().retentionDays * 864e5;
+  for (const kind of KINDS) {
+    const map2 = state[kind];
+    for (const id of Object.keys(map2)) {
+      const at = finishedAt(kind, map2[id]);
+      if (at !== null && DateTime.fromISO(at).toMillis() < limit) delete map2[id];
+    }
+  }
+}
 var queue = Promise.resolve();
 var inStep = new AsyncLocalStorage();
 async function withState(fn, opts = {}) {
@@ -25702,6 +25730,7 @@ async function withState(fn, opts = {}) {
     mkdirSync(stateDir(), { recursive: true });
     return withFileLock(`${stateFile()}.lock`, async (stillHeld) => {
       const s2 = await loadState({ recoverCorrupt: true });
+      pruneFinished(s2, Date.now());
       const result = await inStep.run(true, () => fn(s2));
       if (!opts.saveIf || opts.saveIf(result)) await saveState(s2, stillHeld);
       return result;

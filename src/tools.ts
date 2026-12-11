@@ -1,7 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { DateTime } from "luxon";
-import { loadState, withState, makeId, getRecord, type TimerRecord, type StopwatchRecord, type AlarmRecord } from "./state.js";
+import { loadState, withState, makeId, getRecord, addRecord, RecordLimitError, type TimerRecord, type StopwatchRecord, type AlarmRecord } from "./state.js";
 import { parseDuration, parseAlarmTime } from "./parsers.js";
 import { getCurrentTime, convertTime } from "./time.js";
 import { acceptLabel } from "./text.js";
@@ -277,9 +277,14 @@ export const HANDLERS: Record<string, ToolHandler> = {
     if (!expiresAtRaw) throw new Error("DateTime.utc().plus().toISO() returned null — Luxon internal error");
     const expiresAt = expiresAtRaw;
     const id = makeId();
-    await withState(async (s) => {
-      s.timers[id] = { label: cleanLabel, started_at: startedAt, expires_at: expiresAt, cancelled_at: null };
-    });
+    try {
+      await withState(async (s) => {
+        addRecord(s, "timers", id, { label: cleanLabel, started_at: startedAt, expires_at: expiresAt, cancelled_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
     return JSON.stringify({ status: "ok", timer_id: id, label: cleanLabel, duration_seconds: seconds, expires_at: expiresAt });
   },
   async timer_check(raw) {
@@ -318,9 +323,14 @@ export const HANDLERS: Record<string, ToolHandler> = {
     try { cleanLabel = acceptLabel(label); } catch (err) { return errorResult(err); }
     const startedAt = nowIso();
     const id = makeId();
-    await withState(async (s) => {
-      s.stopwatches[id] = { label: cleanLabel, started_at: startedAt, stopped_at: null };
-    });
+    try {
+      await withState(async (s) => {
+        addRecord(s, "stopwatches", id, { label: cleanLabel, started_at: startedAt, stopped_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
     return JSON.stringify({ status: "ok", stopwatch_id: id, label: cleanLabel });
   },
   async stopwatch_check(raw) {
@@ -372,9 +382,14 @@ export const HANDLERS: Record<string, ToolHandler> = {
     if (!firesAtRaw) throw new Error("fires.toUTC().toISO() returned null — Luxon internal error");
     const firesAt = firesAtRaw;
     const id = makeId();
-    await withState(async (s) => {
-      s.alarms[id] = { label: cleanLabel, fires_at: firesAt, cancelled_at: null };
-    });
+    try {
+      await withState(async (s) => {
+        addRecord(s, "alarms", id, { label: cleanLabel, fires_at: firesAt, cancelled_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
     return JSON.stringify({ status: "ok", alarm_id: id, label: cleanLabel, fires_at: firesAt });
   },
   async alarm_check(raw) {
