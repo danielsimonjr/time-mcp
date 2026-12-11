@@ -99,3 +99,80 @@ describe("printable: the cut at 200 code points", () => {
     expect(printable("x".repeat(5_000_000))).toBe(`${"x".repeat(200)}...`);
   });
 });
+
+// Expected strings below are written by hand from the code point counts, not computed by a segmenter.
+describe("printable: the cut ends at a grapheme boundary", () => {
+  const A = (n: number) => "a".repeat(n);
+  const B = (n: number) => "b".repeat(n);
+  const FAMILY = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}"; // 7 code points
+  const COUPLE = "\u{1F468}\u200D\u{1F469}"; // 3
+  const KEYCAP = "1\uFE0F\u20E3"; // 3
+  const RAINBOW = "\u{1F3F3}\uFE0F\u200D\u{1F308}"; // 4
+  const FLAG = "\u{1F1FA}\u{1F1F8}"; // 2
+  const THUMB = "\u{1F44D}\u{1F3FD}"; // 2
+  const ACUTE = "e\u0301"; // 2
+
+  it("a joiner that the cleaner keeps is never the last code point before the dots", () => {
+    expect(printable(`${A(198)}${COUPLE}${B(10)}`)).toBe(`${A(198)}...`);
+  });
+
+  it("a keycap does not lose its U+20E3 and keeps no bare selector", () => {
+    expect(printable(`${A(198)}${KEYCAP}${B(5)}`)).toBe(`${A(198)}...`);
+  });
+
+  it("a flag of two regional indicators is not cut in half", () => {
+    expect(printable(`${A(199)}${FLAG}${B(5)}`)).toBe(`${A(199)}...`);
+  });
+
+  it("a skin tone stays with its emoji", () => {
+    expect(printable(`${A(199)}${THUMB}${B(5)}`)).toBe(`${A(199)}...`);
+  });
+
+  it("a letter stays with its combining mark", () => {
+    expect(printable(`${A(199)}${ACUTE}${B(5)}`)).toBe(`${A(199)}...`);
+    expect(printable(`${A(198)}${ACUTE}${B(5)}`)).toBe(`${A(198)}${ACUTE}...`);
+  });
+
+  it("a joiner at the 201st code point is read with the pictograph after it (the cut sees the cleaned text)", () => {
+    expect(printable(`${A(198)}${RAINBOW}${B(5)}`)).toBe(`${A(198)}...`);
+  });
+
+  it("a whole sequence that ends at the 200th code point is kept, with its selector", () => {
+    expect(printable(`${A(198)}\u2764\uFE0F${B(5)}`)).toBe(`${A(198)}\u2764\uFE0F...`);
+    expect(printable(`${A(193)}${FAMILY}${B(20)}`)).toBe(`${A(193)}${FAMILY}...`);
+    expect(printable(`${A(197)}${KEYCAP}${B(5)}`)).toBe(`${A(197)}${KEYCAP}...`);
+  });
+
+  it("every start of a sequence from 190 to 200 gives the whole sequence or none of it", () => {
+    for (const seq of [FAMILY, COUPLE, KEYCAP, RAINBOW, FLAG, THUMB, ACUTE, "\u2764\uFE0F"]) {
+      const len = [...seq].length;
+      for (let n = 190; n <= 200; n++) {
+        const kept = n + len <= 200 ? `${A(n)}${seq}${B(200 - n - len)}` : A(n);
+        const out = printable(`${A(n)}${seq}${B(10)}`);
+        expect({ n, seq: [...seq].map((c) => hex(c.codePointAt(0) as number)), out }).toEqual({ n, seq: [...seq].map((c) => hex(c.codePointAt(0) as number)), out: `${kept}...` });
+      }
+    }
+  });
+
+  it("a text whose first grapheme is longer than 200 code points keeps nothing of it", () => {
+    expect(printable("\u{1F468}\u200D".repeat(150))).toBe("...");
+    expect(printable(`a${"\u0301".repeat(250)}`)).toBe("...");
+    expect(printable(`hello${"\u0301".repeat(250)}`)).toBe("hell..."); // the marks belong to the letter "o"
+  });
+
+  it("the result never ends with a joiner or a bare selector before the dots, and keeps no forbidden code point", () => {
+    for (const seq of [FAMILY, COUPLE, KEYCAP, RAINBOW]) {
+      for (let n = 180; n <= 200; n++) {
+        const out = printable(`${A(n)}${seq}${seq}${B(10)}`);
+        const before = [...out].slice(0, -3);
+        const last = before[before.length - 1];
+        const beforeLast = before[before.length - 2] ?? "";
+        expect(last).not.toBe("\u200D");
+        if (last === "\uFE0F") expect(/\p{Extended_Pictographic}/u.test(beforeLast)).toBe(true);
+        expect(out.isWellFormed()).toBe(true);
+        expect(before.length).toBeLessThanOrEqual(MAX_LABEL_LENGTH);
+        expect(FORBIDDEN.test(out.replaceAll("\u200D", "").replaceAll("\uFE0F", ""))).toBe(false);
+      }
+    }
+  });
+});

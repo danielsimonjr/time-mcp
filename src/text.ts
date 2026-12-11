@@ -48,21 +48,43 @@ export function acceptLabel(label: string | undefined): string | null {
   return printable(label);
 }
 
+// The cut rule: a text of more than MAX_LABEL_LENGTH code points is cut at the last grapheme
+// boundary that leaves at most MAX_LABEL_LENGTH code points, then ends with "...". The grapheme
+// clusters are those of Unicode (Intl.Segmenter; the rules do not depend on the locale). So the kept
+// text never ends with a joiner or a selector, and never holds half of an emoji sequence, a flag, a
+// keycap, or a letter with its marks. A first grapheme above MAX_LABEL_LENGTH code points is dropped:
+// the result is "...". The cleaner looks one code point ahead, so the cut reads two code points past
+// the limit and takes its boundaries from the cleaned text.
+let graphemes: Intl.Segmenter | undefined; // built at the first cut: most texts never need one
+
+function cutAtGrapheme(text: string): string {
+  graphemes ??= new Intl.Segmenter("en", { granularity: "grapheme" });
+  let kept = "";
+  let count = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    count += [...segment].length;
+    if (count > MAX_LABEL_LENGTH) break;
+    kept += segment;
+  }
+  return kept;
+}
+
 /**
  * The one cleaner of every string from the state file or from tool input that goes into a tool
  * result, the hook output or a log line: made safe to print on one line and cut to the label limit.
  * Apply it to each value that is put into a message, not to a whole message of this program.
- * Only the first MAX_LABEL_LENGTH + 1 code points are read, so a huge text costs no more than a
- * short one, and the cut is by code point, so it never leaves half of a surrogate pair.
+ * Only the first MAX_LABEL_LENGTH + 2 code points are read, so a huge text costs no more than a
+ * short one, and the cut is by grapheme, so it never leaves half of a surrogate pair or of a sequence.
  */
 export function printable(s: string): string {
   const head: string[] = [];
   for (const ch of s) {
     head.push(ch);
-    if (head.length > MAX_LABEL_LENGTH) break;
+    if (head.length > MAX_LABEL_LENGTH + 1) break;
   }
   const clean = [...sanitizeText(head.join(""))]; // one code point for one: the cut points are the same
-  return head.length > MAX_LABEL_LENGTH ? `${clean.slice(0, MAX_LABEL_LENGTH).join("")}...` : clean.join("");
+  if (head.length <= MAX_LABEL_LENGTH) return clean.join("");
+  return `${cutAtGrapheme(clean.slice(0, MAX_LABEL_LENGTH + 1).join(""))}...`;
 }
 
 /** A label from the state file, for a tool result: no label stays no label. */
