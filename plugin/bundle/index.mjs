@@ -43184,94 +43184,35 @@ function parse4(text, ref, option) {
   return casual2.parse(text, ref, option);
 }
 
-// src/parsers.ts
-var DURATION_RE = /^\s*(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?\s*$/;
-var BARE_NUMBER_RE = /^\s*\d+\s*$/;
-var RELATIVE_IN_RE = /^\s*in\s+(.+?)\s*$/i;
-var TODAY_AT_RE = /^\s*today\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
-var TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
-var ISO_RE = /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?\s*$/;
-function parseDuration2(s2) {
-  if (!s2 || !s2.trim()) throw new Error("Duration is empty");
-  if (BARE_NUMBER_RE.test(s2)) return parseInt(s2.trim(), 10);
-  const m = DURATION_RE.exec(s2);
-  if (!m || !(m[1] || m[2] || m[3] || m[4])) {
-    throw new Error(
-      `Malformed duration '${s2}'; expected forms like '5m', '1h30m', '90s', '2d'`
-    );
-  }
-  const [, d, h, mi, sec] = m;
-  return +(d ?? 0) * 86400 + +(h ?? 0) * 3600 + +(mi ?? 0) * 60 + +(sec ?? 0);
-}
-function strictParse(s2, tzName) {
-  const iso = ISO_RE.exec(s2);
-  if (iso) {
-    const [, y, mo, d, h, mi, sec, offset2] = iso;
-    const args = {
-      year: +y,
-      month: +mo,
-      day: +d,
-      hour: +h,
-      minute: +mi,
-      second: sec ? +sec : 0
-    };
-    if (offset2) {
-      const dt = DateTime.fromISO(s2.trim().replace(" ", "T"), {
-        setZone: true
-      });
-      return dt.isValid ? dt : null;
-    }
-    return DateTime.fromObject(args, { zone: tzName });
-  }
-  const rel = RELATIVE_IN_RE.exec(s2);
-  if (rel) {
-    try {
-      const secs = parseDuration2(rel[1]);
-      return DateTime.now().setZone(tzName).plus({ seconds: secs });
-    } catch {
-      return null;
-    }
-  }
-  const today2 = TODAY_AT_RE.exec(s2);
-  if (today2) {
-    const [, h, mi, sec] = today2;
-    const now3 = DateTime.now().setZone(tzName);
-    return now3.set({
-      hour: +h,
-      minute: +mi,
-      second: sec ? +sec : 0,
-      millisecond: 0
-    });
-  }
-  const tom = TOMORROW_AT_RE.exec(s2);
-  if (tom) {
-    const [, h, mi, sec] = tom;
-    const now3 = DateTime.now().setZone(tzName);
-    return now3.plus({ days: 1 }).set({ hour: +h, minute: +mi, second: sec ? +sec : 0, millisecond: 0 });
-  }
-  return null;
-}
-function parseAlarmTime(s2, tzName) {
-  const zone = tzName || "UTC";
-  const strict2 = strictParse(s2, zone);
-  if (strict2 && strict2.isValid) return strict2;
-  const results = parse4(s2, /* @__PURE__ */ new Date(), { forwardDate: true });
-  if (results.length > 0) {
-    const date5 = results[0].start.date();
-    const dt = DateTime.fromJSDate(date5).setZone(zone, { keepLocalTime: true });
-    if (dt.isValid) return dt;
-  }
-  throw new Error(`Could not parse alarm time: '${s2}'`);
-}
-
 // src/time.ts
 var HHMM_RE = /^(\d{1,2}):(\d{2})$/;
-function tzExists(tz) {
-  return IANAZone.isValidZone(tz);
+function resolveZone(name, fallback) {
+  if (name == null || name.trim() === "") return fallback();
+  if (!IANAZone.isValidZone(name)) throw new Error(`Unknown IANA timezone: '${name}'`);
+  return name;
 }
 function systemZone() {
   const z2 = DateTime.local().zoneName;
-  return z2 && tzExists(z2) ? z2 : "UTC";
+  return z2 && IANAZone.isValidZone(z2) ? z2 : "UTC";
+}
+var pad = (n2) => String(n2).padStart(2, "0");
+function wallClock(zone, w) {
+  const second = w.second ?? 0;
+  const hhmm = `${pad(w.hour)}:${pad(w.minute)}`;
+  const date5 = `${w.year}-${pad(w.month)}-${pad(w.day)}`;
+  if (w.hour > 23 || w.minute > 59 || second > 59) {
+    throw new Error(`Invalid clock time '${hhmm}${w.second === void 0 ? "" : `:${pad(second)}`}'; expected 00:00 to 23:59`);
+  }
+  const dt = DateTime.fromObject({ ...w, second, millisecond: 0 }, { zone });
+  if (!dt.isValid || dt.day !== w.day || dt.month !== w.month) {
+    throw new Error(`Date '${date5}' does not exist`);
+  }
+  if (dt.hour !== w.hour || dt.minute !== w.minute) {
+    throw new Error(`Time '${hhmm}' does not exist in ${zone} on ${date5} (DST spring-forward gap)`);
+  }
+  const earlier = dt.minus({ hours: 1 });
+  if (earlier.hour === w.hour && earlier.minute === w.minute && earlier.day === w.day) return earlier;
+  return dt;
 }
 function snapshot(dt) {
   return {
@@ -43281,25 +43222,29 @@ function snapshot(dt) {
     is_dst: dt.isInDST
   };
 }
+var errorJson = (err) => JSON.stringify({ status: "error", error: err.message });
 function getCurrentTime(tzName) {
   let zone;
-  if (tzName) {
-    if (!tzExists(tzName)) {
-      return JSON.stringify({ status: "error", error: `Unknown IANA timezone: '${tzName}'` });
-    }
-    zone = tzName;
-  } else {
-    zone = systemZone();
+  try {
+    zone = resolveZone(tzName, systemZone);
+  } catch (err) {
+    return errorJson(err);
   }
   const dt = DateTime.now().setZone(zone);
   return JSON.stringify({ status: "ok", ...snapshot(dt) });
 }
 function convertTime(sourceTz, time3, targetTz) {
-  if (!tzExists(sourceTz)) {
-    return JSON.stringify({ status: "error", error: `Unknown source timezone: '${sourceTz}'` });
-  }
-  if (!tzExists(targetTz)) {
-    return JSON.stringify({ status: "error", error: `Unknown target timezone: '${targetTz}'` });
+  let source;
+  let target;
+  try {
+    source = resolveZone(sourceTz, () => {
+      throw new Error(`Unknown IANA timezone: '${sourceTz}'`);
+    });
+    target = resolveZone(targetTz, () => {
+      throw new Error(`Unknown IANA timezone: '${targetTz}'`);
+    });
+  } catch (err) {
+    return errorJson(err);
   }
   const m = HHMM_RE.exec(time3);
   if (!m) {
@@ -43310,25 +43255,14 @@ function convertTime(sourceTz, time3, targetTz) {
   if (hour > 23 || minute > 59) {
     return JSON.stringify({ status: "error", error: `Malformed time '${time3}'; expected 24-hour HH:MM (e.g., '14:30')` });
   }
-  const today2 = DateTime.now().setZone(sourceTz);
-  const sourceDt = DateTime.fromObject(
-    { year: today2.year, month: today2.month, day: today2.day, hour, minute, second: 0 },
-    { zone: sourceTz }
-  );
-  if (!sourceDt.isValid) {
-    return JSON.stringify({
-      status: "error",
-      error: `Time '${time3}' does not exist in ${sourceTz} on ${today2.toFormat("yyyy-LL-dd")} (DST spring-forward gap)`
-    });
+  const today2 = DateTime.now().setZone(source);
+  let sourceDt;
+  try {
+    sourceDt = wallClock(source, { year: today2.year, month: today2.month, day: today2.day, hour, minute });
+  } catch (err) {
+    return errorJson(err);
   }
-  const roundTrip = sourceDt.toUTC().setZone(sourceTz);
-  if (roundTrip.hour !== hour || roundTrip.minute !== minute) {
-    return JSON.stringify({
-      status: "error",
-      error: `Time '${time3}' does not exist in ${sourceTz} on ${today2.toFormat("yyyy-LL-dd")} (DST spring-forward gap)`
-    });
-  }
-  const targetDt = sourceDt.setZone(targetTz);
+  const targetDt = sourceDt.setZone(target);
   const offsetHours = (targetDt.offset - sourceDt.offset) / 60;
   return JSON.stringify({
     status: "ok",
@@ -43336,6 +43270,85 @@ function convertTime(sourceTz, time3, targetTz) {
     target: snapshot(targetDt),
     offset_hours: offsetHours
   });
+}
+
+// src/parsers.ts
+var DURATION_RE = /^\s*(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?\s*$/;
+var BARE_NUMBER_RE = /^\s*\d+\s*$/;
+var RELATIVE_IN_RE = /^\s*in\s+(.+?)\s*$/i;
+var TODAY_AT_RE = /^\s*today\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
+var TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
+var ISO_RE = /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?([Zz]|[+-]\d{2}:?\d{2})?\s*$/;
+var MAX_DURATION_DAYS = 36500;
+var MAX_DURATION_SECONDS = MAX_DURATION_DAYS * 86400;
+var DurationRangeError = class extends Error {
+};
+function parseDuration2(s2) {
+  if (!s2 || !s2.trim()) throw new Error("Duration is empty");
+  let total;
+  if (BARE_NUMBER_RE.test(s2)) {
+    total = Number(s2.trim());
+  } else {
+    const m = DURATION_RE.exec(s2);
+    if (!m || !(m[1] || m[2] || m[3] || m[4])) {
+      throw new Error(
+        `Malformed duration '${s2}'; expected forms like '5m', '1h30m', '90s', '2d'`
+      );
+    }
+    const [, d, h, mi, sec] = m;
+    total = +(d ?? 0) * 86400 + +(h ?? 0) * 3600 + +(mi ?? 0) * 60 + +(sec ?? 0);
+  }
+  if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
+    throw new DurationRangeError(`Duration '${s2.trim()}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
+  }
+  return total;
+}
+function strictParse(s2, zone, now3) {
+  const iso = ISO_RE.exec(s2);
+  if (iso) {
+    const [, y, mo, d, h, mi, sec, offset2] = iso;
+    const fields = { year: +y, month: +mo, day: +d, hour: +h, minute: +mi, second: sec === void 0 ? void 0 : +sec };
+    const local = wallClock(offset2 ? "UTC" : zone, fields);
+    if (!offset2) return local;
+    const dt = DateTime.fromISO(s2.trim().replace(" ", "T").replace(/z$/, "Z"), { setZone: true });
+    if (!dt.isValid) throw new Error(`Invalid date or time: '${s2.trim()}'`);
+    return dt;
+  }
+  const rel = RELATIVE_IN_RE.exec(s2);
+  if (rel) {
+    try {
+      return now3.setZone(zone).plus({ seconds: parseDuration2(rel[1]) });
+    } catch (err) {
+      if (err instanceof DurationRangeError) throw err;
+      return null;
+    }
+  }
+  const day = TODAY_AT_RE.exec(s2) ? 0 : TOMORROW_AT_RE.exec(s2) ? 1 : -1;
+  if (day >= 0) {
+    const [, h, mi, sec] = (day === 0 ? TODAY_AT_RE : TOMORROW_AT_RE).exec(s2);
+    const date5 = now3.setZone(zone).plus({ days: day });
+    return wallClock(zone, {
+      year: date5.year,
+      month: date5.month,
+      day: date5.day,
+      hour: +h,
+      minute: +mi,
+      second: sec === void 0 ? void 0 : +sec
+    });
+  }
+  return null;
+}
+function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
+  const zone = resolveZone(tzName, () => "UTC");
+  const strict2 = strictParse(s2, zone, now3);
+  if (strict2) return strict2;
+  const results = parse4(s2, /* @__PURE__ */ new Date(), { forwardDate: true });
+  if (results.length > 0) {
+    const date5 = results[0].start.date();
+    const dt = DateTime.fromJSDate(date5).setZone(zone, { keepLocalTime: true });
+    if (dt.isValid) return dt;
+  }
+  throw new Error(`Could not parse alarm time: '${s2}'`);
 }
 
 // src/tools.ts

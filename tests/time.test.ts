@@ -34,11 +34,11 @@ describe("convertTime", () => {
   });
   it("returns error on unknown source timezone", () => {
     const r = JSON.parse(convertTime("Bogus/Zone", "12:00", "UTC"));
-    expect(r).toEqual({ status: "error", error: "Unknown source timezone: 'Bogus/Zone'" });
+    expect(r).toEqual({ status: "error", error: "Unknown IANA timezone: 'Bogus/Zone'" });
   });
   it("returns error on unknown target timezone", () => {
     const r = JSON.parse(convertTime("UTC", "12:00", "Bogus/Zone"));
-    expect(r).toEqual({ status: "error", error: "Unknown target timezone: 'Bogus/Zone'" });
+    expect(r).toEqual({ status: "error", error: "Unknown IANA timezone: 'Bogus/Zone'" });
   });
   it("returns error on malformed HH:MM", () => {
     const r = JSON.parse(convertTime("UTC", "25:99", "America/New_York"));
