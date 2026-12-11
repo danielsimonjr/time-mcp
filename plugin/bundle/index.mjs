@@ -40045,6 +40045,21 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { renameSync as renameSync2 } from "node:fs";
 
+// src/settings.ts
+var RETENTION = {
+  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
+  TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
+};
+function positive(name) {
+  const { def, max } = RETENTION[name];
+  const n2 = Number(process.env[name]?.trim() || NaN);
+  if (!Number.isFinite(n2) || n2 < 1) return def;
+  return Math.min(max, Math.floor(n2));
+}
+function retentionSettings() {
+  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
+}
+
 // src/store.ts
 import { randomBytes } from "node:crypto";
 import {
@@ -40191,6 +40206,16 @@ function writeNew(path, text) {
   }
 }
 var NO_LINK = /* @__PURE__ */ new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
+function linksWork(tmp) {
+  const probe = `${tmp}.probe`;
+  try {
+    linkSync(tmp, probe);
+  } catch {
+    return false;
+  }
+  removeQuietly(probe);
+  return true;
+}
 function claim2(tmp, name, text) {
   if (!process.env.TIME_MCP_TEST_NO_LINK) {
     try {
@@ -40199,6 +40224,7 @@ function claim2(tmp, name, text) {
     } catch (err) {
       if (code(err) === "EEXIST") return false;
       if (!NO_LINK.has(code(err))) throw err;
+      if (linksWork(tmp)) return false;
     }
   }
   try {
@@ -40457,19 +40483,6 @@ function fromDoc(p) {
   unparsedOf.set(out, kept);
   return out;
 }
-var RETENTION = {
-  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
-  TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
-};
-function positive(name) {
-  const { def, max } = RETENTION[name];
-  const n2 = Number(process.env[name]?.trim() || NaN);
-  if (!Number.isFinite(n2) || n2 < 1) return def;
-  return Math.min(max, Math.floor(n2));
-}
-function retentionSettings() {
-  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
-}
 function finishedAt(kind, r) {
   const str = (v) => typeof v === "string" ? v : null;
   if (kind === "stopwatches") return str(r.stopped_at);
@@ -40519,7 +40532,7 @@ async function commitLoop(step, save, timeoutMs) {
     if (performance.now() >= deadline) {
       throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
     }
-    await sleep2(Math.random() * Math.min(50, 2 ** attempt));
+    await sleep2(Math.random() * Math.min(500, 5 * 2 ** attempt));
   }
 }
 var queue = Promise.resolve();

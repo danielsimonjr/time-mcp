@@ -90,6 +90,19 @@ describe("commit by revision", () => {
     expect(Object.keys(readHead(tmp)?.doc.timers ?? {})).toEqual(["r9"]);
   });
 
+  it("without hard links (TIME_MCP_TEST_NO_LINK) the exclusive-create fallback commits and refuses a taken number", () => {
+    process.env.TIME_MCP_TEST_NO_LINK = "1";
+    try {
+      const doc = { timers: { fall0001: timer }, stopwatches: {}, alarms: {} };
+      const far = performance.now() + 1000;
+      expect(commit(tmp, null, doc, null, far)).toBe(true);
+      expect(commit(tmp, null, doc, null, far)).toBe(false);
+      expect(readHead(tmp)?.n).toBe(1);
+    } finally {
+      delete process.env.TIME_MCP_TEST_NO_LINK;
+    }
+  });
+
   it("a nested withState call fails at once instead of waiting for ever", async () => {
     await expect(withState(() => withState(() => 1))).rejects.toThrow(/nested/i);
     await withState((s) => { s.timers.after001 = timer; });

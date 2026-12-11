@@ -14,6 +14,27 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
+// src/settings.ts
+function positive(name) {
+  const { def, max } = RETENTION[name];
+  const n2 = Number(process.env[name]?.trim() || NaN);
+  if (!Number.isFinite(n2) || n2 < 1) return def;
+  return Math.min(max, Math.floor(n2));
+}
+function retentionSettings() {
+  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
+}
+var RETENTION;
+var init_settings = __esm({
+  "src/settings.ts"() {
+    "use strict";
+    RETENTION = {
+      TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
+      TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
+    };
+  }
+});
+
 // src/store.ts
 import { randomBytes } from "node:crypto";
 import {
@@ -145,6 +166,16 @@ function writeNew(path, text) {
     closeSync(fd);
   }
 }
+function linksWork(tmp) {
+  const probe = `${tmp}.probe`;
+  try {
+    linkSync(tmp, probe);
+  } catch {
+    return false;
+  }
+  removeQuietly(probe);
+  return true;
+}
 function claim(tmp, name, text) {
   if (!process.env.TIME_MCP_TEST_NO_LINK) {
     try {
@@ -153,6 +184,7 @@ function claim(tmp, name, text) {
     } catch (err) {
       if (code(err) === "EEXIST") return false;
       if (!NO_LINK.has(code(err))) throw err;
+      if (linksWork(tmp)) return false;
     }
   }
   try {
@@ -26449,22 +26481,13 @@ function fromDoc(p) {
   unparsedOf.set(out, kept);
   return out;
 }
-function positive2(name) {
-  const { def, max } = RETENTION2[name];
-  const n2 = Number(process.env[name]?.trim() || NaN);
-  if (!Number.isFinite(n2) || n2 < 1) return def;
-  return Math.min(max, Math.floor(n2));
-}
-function retentionSettings2() {
-  return { retentionDays: positive2("TIME_MCP_RETENTION_DAYS"), maxRecords: positive2("TIME_MCP_MAX_RECORDS") };
-}
 function finishedAt(kind, r) {
   const str = (v) => typeof v === "string" ? v : null;
   if (kind === "stopwatches") return str(r.stopped_at);
   return str(r.cancelled_at) ?? str(kind === "timers" ? r.expires_at : r.fires_at);
 }
 function pruneFinished(state, now2) {
-  const limit = now2 - retentionSettings2().retentionDays * 864e5;
+  const limit = now2 - retentionSettings().retentionDays * 864e5;
   for (const kind of KINDS) {
     const map2 = state[kind];
     for (const id of Object.keys(map2)) {
@@ -26493,7 +26516,7 @@ async function commitLoop(step, save, timeoutMs) {
     if (performance.now() >= deadline) {
       throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
     }
-    await sleep(Math.random() * Math.min(50, 2 ** attempt));
+    await sleep(Math.random() * Math.min(500, 5 * 2 ** attempt));
   }
 }
 async function withState(fn, opts = {}) {
@@ -26511,12 +26534,13 @@ async function withState(fn, opts = {}) {
   queue = next.catch(() => void 0);
   return next;
 }
-var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, sleep, isPlainObject2, RETENTION2, BusyError, queue, inStep;
+var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, sleep, isPlainObject2, BusyError, queue, inStep;
 var init_state = __esm({
   "src/state.ts"() {
     "use strict";
     init_luxon();
     init_zod();
+    init_settings();
     init_store();
     Timestamp = external_exports.string().refine((v) => DateTime.fromISO(v).isValid, "not an ISO 8601 timestamp");
     TimerRecordSchema = external_exports.object({
@@ -26547,10 +26571,6 @@ var init_state = __esm({
     };
     sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
-    RETENTION2 = {
-      TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
-      TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
-    };
     BusyError = class extends Error {
     };
     queue = Promise.resolve();
@@ -26671,26 +26691,10 @@ var init_notify_step = __esm({
 });
 
 // src/notify-hook.ts
+init_settings();
+init_store();
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-
-// src/settings.ts
-var RETENTION = {
-  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
-  TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
-};
-function positive(name) {
-  const { def, max } = RETENTION[name];
-  const n2 = Number(process.env[name]?.trim() || NaN);
-  if (!Number.isFinite(n2) || n2 < 1) return def;
-  return Math.min(max, Math.floor(n2));
-}
-function retentionSettings() {
-  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
-}
-
-// src/notify-hook.ts
-init_store();
 var isObject3 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 function anyDue(map2, field, now2, oldest) {
   if (!isObject3(map2)) return false;

@@ -3,6 +3,8 @@ import { randomBytes } from "node:crypto";
 import { renameSync } from "node:fs";
 import { DateTime } from "luxon";
 import { z } from "zod";
+import { retentionSettings } from "./settings.js";
+export { retentionSettings };
 import { commit, markOf, mirrorPath, pausePoint, readHead, readText, setting, stateDir } from "./store.js";
 
 // ---------------------------------------------------------------------------
@@ -219,25 +221,6 @@ function fromDoc(p: Record<string, unknown>): State {
 }
 
 
-// Retention and size (from the environment; a blank, non-numeric or
-// non-positive value gives the default):
-//   TIME_MCP_RETENTION_DAYS  finished records older than this are removed on the next change (default 30)
-//   TIME_MCP_MAX_RECORDS     the most valid records the state file holds (default 10000)
-const RETENTION = {
-  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
-  TIME_MCP_MAX_RECORDS: { def: 10000, max: 1_000_000 },
-} as const;
-
-function positive(name: keyof typeof RETENTION): number {
-  const { def, max } = RETENTION[name];
-  const n = Number(process.env[name]?.trim() || NaN);
-  if (!Number.isFinite(n) || n < 1) return def;
-  return Math.min(max, Math.floor(n));
-}
-
-export function retentionSettings(): { retentionDays: number; maxRecords: number } {
-  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
-}
 
 /**
  * The time a record finished, or null while it runs. A timer or alarm finishes
@@ -308,7 +291,8 @@ async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: 
     if (performance.now() >= deadline) {
       throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
     }
-    await sleep(Math.random() * Math.min(50, 2 ** attempt));
+    // Random backoff that grows with each loss, so that many writers spread out instead of colliding again.
+    await sleep(Math.random() * Math.min(500, 5 * 2 ** attempt));
   }
 }
 

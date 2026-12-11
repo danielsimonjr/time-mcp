@@ -189,7 +189,18 @@ function writeNew(path: string, text: string): void {
 // Link errors that mean "this file system has no hard links" (FAT, exFAT, some shares).
 const NO_LINK = new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
 
-/** Make `name` hold the content of `tmp`. False when `name` exists. */
+function linksWork(tmp: string): boolean {
+  const probe = `${tmp}.probe`;
+  try {
+    linkSync(tmp, probe);
+  } catch {
+    return false;
+  }
+  removeQuietly(probe);
+  return true;
+}
+
+/** Make `name` hold the content of `tmp`. False when `name` exists or is busy. */
 function claim(tmp: string, name: string, text: string): boolean {
   if (!process.env.TIME_MCP_TEST_NO_LINK) {
     try {
@@ -198,6 +209,9 @@ function claim(tmp: string, name: string, text: string): boolean {
     } catch (err) {
       if (code(err) === "EEXIST") return false;
       if (!NO_LINK.has(code(err))) throw err;
+      // On NTFS a name under removal also gives EPERM or EACCES. A link to a
+      // fresh name tells whether links work here at all.
+      if (linksWork(tmp)) return false; // the name is busy: read again and retry
     }
   }
   // Fallback without links: an exclusive create, then the content. Readers skip
