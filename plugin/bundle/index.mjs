@@ -40064,13 +40064,28 @@ var AlarmRecordSchema = external_exports.object({
   notified_at: external_exports.string().nullable().optional()
 });
 var DEFAULT_STATE_KEYS = ["timers", "stopwatches", "alarms"];
+var ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+function isValidId(id) {
+  return ID_RE.test(id) && !(id in Object.prototype);
+}
+function emptyMap() {
+  return /* @__PURE__ */ Object.create(null);
+}
+function getRecord(map2, id) {
+  return isValidId(id) && Object.hasOwn(map2, id) ? map2[id] : void 0;
+}
 function defaultState() {
-  return { timers: {}, stopwatches: {}, alarms: {} };
+  return { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() };
 }
 function parseRecords(raw, schema, kind) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const out = {};
+  const out = emptyMap();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   for (const [id, val] of Object.entries(raw)) {
+    if (!isValidId(id)) {
+      process.stderr.write(`time-mcp: dropped ${kind} record with invalid id ${JSON.stringify(id)}
+`);
+      continue;
+    }
     const result = schema.safeParse(val);
     if (result.success) {
       out[id] = result.data;
@@ -43437,7 +43452,7 @@ var HANDLERS = {
   async timer_check(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
     const s2 = await loadState();
-    const r = s2.timers[timer_id];
+    const r = getRecord(s2.timers, timer_id);
     if (!r) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
     return JSON.stringify({ status: "ok", timer: timerView(timer_id, r, DateTime.utc()) });
   },
@@ -43452,7 +43467,7 @@ var HANDLERS = {
     let found = false;
     let view = null;
     await withState(async (s2) => {
-      const r = s2.timers[timer_id];
+      const r = getRecord(s2.timers, timer_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
@@ -43476,7 +43491,7 @@ var HANDLERS = {
   async stopwatch_check(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     const s2 = await loadState();
-    const r = s2.stopwatches[stopwatch_id];
+    const r = getRecord(s2.stopwatches, stopwatch_id);
     if (!r) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
     return JSON.stringify({ status: "ok", stopwatch: stopwatchView(stopwatch_id, r, DateTime.utc()) });
   },
@@ -43486,7 +43501,7 @@ var HANDLERS = {
     let found = false;
     let view = null;
     await withState(async (s2) => {
-      const r = s2.stopwatches[stopwatch_id];
+      const r = getRecord(s2.stopwatches, stopwatch_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
@@ -43528,7 +43543,7 @@ var HANDLERS = {
   async alarm_check(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
     const s2 = await loadState();
-    const r = s2.alarms[alarm_id];
+    const r = getRecord(s2.alarms, alarm_id);
     if (!r) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
     return JSON.stringify({ status: "ok", alarm: alarmView(alarm_id, r, DateTime.utc()) });
   },
@@ -43543,7 +43558,7 @@ var HANDLERS = {
     let found = false;
     let view = null;
     await withState(async (s2) => {
-      const r = s2.alarms[alarm_id];
+      const r = getRecord(s2.alarms, alarm_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();

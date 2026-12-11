@@ -1,7 +1,7 @@
 import type { Tool } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { DateTime } from "luxon";
-import { loadState, withState, makeId, type TimerRecord, type StopwatchRecord, type AlarmRecord } from "./state.js";
+import { loadState, withState, makeId, getRecord, type TimerRecord, type StopwatchRecord, type AlarmRecord } from "./state.js";
 import { parseDuration, parseAlarmTime } from "./parsers.js";
 import { getCurrentTime, convertTime } from "./time.js";
 
@@ -280,7 +280,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
   async timer_check(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
     const s = await loadState();
-    const r = s.timers[timer_id];
+    const r = getRecord(s.timers, timer_id);
     if (!r) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
     return JSON.stringify({ status: "ok", timer: timerView(timer_id, r, DateTime.utc()) });
   },
@@ -295,7 +295,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
     let found = false;
     let view: ReturnType<typeof timerView> | null = null;
     await withState(async (s) => {
-      const r = s.timers[timer_id];
+      const r = getRecord(s.timers, timer_id);
       if (!r) return;
       const now = DateTime.utc();
       const nowStr = now.toISO();
@@ -319,7 +319,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
   async stopwatch_check(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     const s = await loadState();
-    const r = s.stopwatches[stopwatch_id];
+    const r = getRecord(s.stopwatches, stopwatch_id);
     if (!r) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
     return JSON.stringify({ status: "ok", stopwatch: stopwatchView(stopwatch_id, r, DateTime.utc()) });
   },
@@ -329,7 +329,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
     let found = false;
     let view: ReturnType<typeof stopwatchView> | null = null;
     await withState(async (s) => {
-      const r = s.stopwatches[stopwatch_id];
+      const r = getRecord(s.stopwatches, stopwatch_id);
       if (!r) return;
       const now = DateTime.utc();
       const nowStr = now.toISO();
@@ -371,7 +371,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
   async alarm_check(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
     const s = await loadState();
-    const r = s.alarms[alarm_id];
+    const r = getRecord(s.alarms, alarm_id);
     if (!r) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
     return JSON.stringify({ status: "ok", alarm: alarmView(alarm_id, r, DateTime.utc()) });
   },
@@ -386,7 +386,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
     let found = false;
     let view: ReturnType<typeof alarmView> | null = null;
     await withState(async (s) => {
-      const r = s.alarms[alarm_id];
+      const r = getRecord(s.alarms, alarm_id);
       if (!r) return;
       const now = DateTime.utc();
       const nowStr = now.toISO();

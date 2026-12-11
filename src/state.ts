@@ -41,8 +41,27 @@ export interface State {
 
 const DEFAULT_STATE_KEYS: ReadonlyArray<keyof State> = ["timers", "stopwatches", "alarms"];
 
+// Record ids are caller strings. They index maps that have no prototype, they
+// are read with an own-key test, and they must match this format. A name of an
+// Object.prototype member is never a valid id.
+const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function isValidId(id: string): boolean {
+  return ID_RE.test(id) && !(id in Object.prototype);
+}
+
+/** A record map with no prototype: no key reaches Object.prototype. */
+export function emptyMap<T>(): Record<string, T> {
+  return Object.create(null) as Record<string, T>;
+}
+
+/** Own-key lookup of a record by a caller-supplied id. */
+export function getRecord<T>(map: Record<string, T>, id: string): T | undefined {
+  return isValidId(id) && Object.hasOwn(map, id) ? map[id] : undefined;
+}
+
 function defaultState(): State {
-  return { timers: {}, stopwatches: {}, alarms: {} };
+  return { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() };
 }
 
 function parseRecords<T>(
@@ -50,9 +69,13 @@ function parseRecords<T>(
   schema: z.ZodType<T>,
   kind: string,
 ): Record<string, T> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const out: Record<string, T> = {};
+  const out = emptyMap<T>();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isValidId(id)) {
+      process.stderr.write(`time-mcp: dropped ${kind} record with invalid id ${JSON.stringify(id)}\n`);
+      continue;
+    }
     const result = schema.safeParse(val);
     if (result.success) {
       out[id] = result.data;
