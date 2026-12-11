@@ -1,0 +1,67 @@
+import { describe, it, expect, afterEach } from "bun:test";
+import { DateTime } from "luxon";
+import { collectNotifications } from "../src/notify-hook.js";
+import { acceptLabel, printable, MAX_LABEL_LENGTH } from "../src/text.js";
+import type { State } from "../src/state.js";
+
+const now = DateTime.fromISO("2026-05-22T12:00:00Z", { zone: "utc" });
+const due = (label: string | null) => ({ label, started_at: "2026-05-22T11:00:00Z", expires_at: "2026-05-22T11:58:00Z", cancelled_at: null });
+const state = (): State => ({ timers: {}, stopwatches: {}, alarms: {} });
+
+afterEach(() => { delete process.env.TIME_MCP_HOOK_MAX_LINES; });
+
+describe("printed text has no invisible or reordering characters", () => {
+  const bad = ["\u200B", "\u200C", "\u200E", "\u200F", "\u061C", "\uFEFF", "\u2060", "\u0085", "\u2028", "\u2029", "\u202E", "\u2066", "\x1b", "\r", "\n", "\t"];
+  for (const ch of bad) {
+    it(`U+${(ch.codePointAt(0) ?? 0).toString(16).padStart(4, "0")} is replaced`, () => {
+      expect(printable(`a${ch}b`)).toBe("a b");
+      expect(acceptLabel(`a${ch}b`)).toBe("a b");
+    });
+  }
+  it("a zero-width joiner inside an emoji sequence is kept", () => {
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}";
+    expect(printable(family)).toBe(family);
+  });
+  it("an ANSI escape sequence loses its ESC", () => {
+    expect(printable("\x1b[31mred")).toBe(" [31mred");
+  });
+});
+
+describe("label limit counts code points", () => {
+  it("exactly the limit in astral characters is accepted, one more is refused", () => {
+    const astral = "\u{1F514}";
+    expect(acceptLabel(astral.repeat(MAX_LABEL_LENGTH))).toBe(astral.repeat(MAX_LABEL_LENGTH));
+    expect(() => acceptLabel(astral.repeat(MAX_LABEL_LENGTH + 1))).toThrow(/too long/);
+  });
+  it("a 1 MB label from the state file prints at most the limit and no split surrogate", () => {
+    const out = printable("\u{1F514}".repeat(500_000));
+    expect([...out].length).toBe(MAX_LABEL_LENGTH + 3);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(out)).toBe(false);
+  });
+});
+
+describe("hook output is bounded", () => {
+  it("prints at most TIME_MCP_HOOK_MAX_LINES records and leaves the rest due", () => {
+    process.env.TIME_MCP_HOOK_MAX_LINES = "3";
+    const s = state();
+    for (let i = 0; i < 10; i++) s.timers[`t${i}`] = due("x");
+    const { lines } = collectNotifications(s, now);
+    expect(lines).toHaveLength(4);
+    expect(lines[3]).toMatch(/7 more/);
+    expect(Object.values(s.timers).filter((r) => r.notified_at)).toHaveLength(3);
+    expect(collectNotifications(s, now).lines).toHaveLength(4); // the next prompt shows the next ones
+  });
+  it("a bad TIME_MCP_HOOK_MAX_LINES gives the default", () => {
+    process.env.TIME_MCP_HOOK_MAX_LINES = "-1";
+    const s = state();
+    for (let i = 0; i < 30; i++) s.timers[`t${i}`] = due(null);
+    expect(collectNotifications(s, now).lines).toHaveLength(21);
+  });
+  it("every line is one line, and the payload is valid JSON", () => {
+    const s = state();
+    s.timers.a = due("x\r\ny\u2028z\u0085w");
+    const { lines } = collectNotifications(s, now);
+    const payload = JSON.stringify({ hookSpecificOutput: { additionalContext: lines.join("\n") } });
+    expect(JSON.parse(payload).hookSpecificOutput.additionalContext.split(/\r|\n|\u2028|\u2029|\u0085/)).toHaveLength(1);
+  });
+});

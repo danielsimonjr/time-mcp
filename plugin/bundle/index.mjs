@@ -43427,12 +43427,22 @@ var UNSAFE_CODES = [
   // C0 controls, including \n and \r
   [127, 159],
   // DEL and C1 controls
+  [1564, 1564],
+  // Arabic letter mark
+  [8203, 8204],
+  // zero-width space and non-joiner
+  [8206, 8207],
+  // left-to-right and right-to-left marks
   [8232, 8233],
   // line and paragraph separators
   [8234, 8238],
   // bidi embedding and override
-  [8294, 8297]
+  [8288, 8292],
+  // word joiner and invisible operators
+  [8294, 8297],
   // bidi isolates
+  [65279, 65279]
+  // zero-width no-break space (byte order mark)
 ];
 var UNSAFE_RE = new RegExp(
   `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,

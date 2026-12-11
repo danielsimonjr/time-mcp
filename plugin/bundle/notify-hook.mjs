@@ -25717,12 +25717,22 @@ var UNSAFE_CODES = [
   // C0 controls, including \n and \r
   [127, 159],
   // DEL and C1 controls
+  [1564, 1564],
+  // Arabic letter mark
+  [8203, 8204],
+  // zero-width space and non-joiner
+  [8206, 8207],
+  // left-to-right and right-to-left marks
   [8232, 8233],
   // line and paragraph separators
   [8234, 8238],
   // bidi embedding and override
-  [8294, 8297]
+  [8288, 8292],
+  // word joiner and invisible operators
+  [8294, 8297],
   // bidi isolates
+  [65279, 65279]
+  // zero-width no-break space (byte order mark)
 ];
 var UNSAFE_RE = new RegExp(
   `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,
@@ -25747,25 +25757,41 @@ function formatSeconds(s2) {
 function labelPart(label) {
   return label ? ` '${printable(label)}'` : "";
 }
+var MAX_LINES = { def: 20, min: 1, max: 1e3 };
+function maxLines() {
+  const n2 = Number(process.env.TIME_MCP_HOOK_MAX_LINES?.trim() || NaN);
+  if (!Number.isFinite(n2) || n2 < 1) return MAX_LINES.def;
+  return Math.min(MAX_LINES.max, Math.floor(n2));
+}
 function collectNotifications(state, now2) {
   const lines = [];
   const nowIso = now2.toISO() ?? "";
+  const limit = maxLines();
+  let more = 0;
+  const due = [];
   for (const [timerId, record2] of Object.entries(state.timers)) {
     if (record2.cancelled_at || record2.notified_at) continue;
     const expiresAt = DateTime.fromISO(record2.expires_at);
     if (!expiresAt.isValid || now2 < expiresAt) continue;
     const ago = formatSeconds(Math.floor(now2.diff(expiresAt, "seconds").seconds));
-    lines.push(`\u{1F514} Timer${labelPart(record2.label)} (${printable(timerId)}) expired ${ago} ago`);
-    record2.notified_at = nowIso;
+    due.push({ record: record2, line: `\u{1F514} Timer${labelPart(record2.label)} (${printable(timerId)}) expired ${ago} ago` });
   }
   for (const [alarmId, record2] of Object.entries(state.alarms)) {
     if (record2.cancelled_at || record2.notified_at) continue;
     const firesAt = DateTime.fromISO(record2.fires_at);
     if (!firesAt.isValid || now2 < firesAt) continue;
     const ago = formatSeconds(Math.floor(now2.diff(firesAt, "seconds").seconds));
-    lines.push(`\u{1F514} Alarm${labelPart(record2.label)} (${printable(alarmId)}) fired ${ago} ago`);
+    due.push({ record: record2, line: `\u{1F514} Alarm${labelPart(record2.label)} (${printable(alarmId)}) fired ${ago} ago` });
+  }
+  for (const { record: record2, line } of due) {
+    if (lines.length >= limit) {
+      more++;
+      continue;
+    }
+    lines.push(line);
     record2.notified_at = nowIso;
   }
+  if (more > 0) lines.push(`\u{1F514} ${more} more due; they show on the next prompt`);
   return { lines, state };
 }
 async function readStdin() {
@@ -25816,5 +25842,6 @@ if (isEntryPoint(process.argv[1], import.meta.url)) {
 export {
   collectNotifications,
   formatSeconds,
-  isEntryPoint
+  isEntryPoint,
+  maxLines
 };
