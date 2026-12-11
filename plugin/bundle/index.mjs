@@ -40046,18 +40046,22 @@ import { randomBytes as randomBytes2 } from "node:crypto";
 import { renameSync as renameSync2 } from "node:fs";
 
 // src/settings.ts
-var RETENTION = {
-  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
-  TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
-};
-function positive(name) {
-  const { def, max } = RETENTION[name];
-  const n2 = Number(process.env[name]?.trim() || NaN);
-  if (!Number.isFinite(n2) || n2 < 1) return def;
-  return Math.min(max, Math.floor(n2));
+var PLAIN_DECIMAL = /^(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/;
+function readSetting(name, range) {
+  const raw = process.env[name]?.trim();
+  if (!raw) return { value: range.def, invalid: null };
+  const n2 = PLAIN_DECIMAL.test(raw) ? Number(raw) : NaN;
+  if (!(n2 > 0)) return { value: range.def, invalid: raw };
+  const held = Math.min(range.max, Math.max(range.min, n2));
+  return { value: range.whole ? Math.floor(held) : held, invalid: null };
 }
+var RETENTION_DAYS = { def: 30, min: 1, max: 36500, whole: true };
+var MAX_RECORDS = { def: 1e4, min: 1, max: 1e6, whole: true };
 function retentionSettings() {
-  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
+  return {
+    retentionDays: readSetting("TIME_MCP_RETENTION_DAYS", RETENTION_DAYS).value,
+    maxRecords: readSetting("TIME_MCP_MAX_RECORDS", MAX_RECORDS).value
+  };
 }
 
 // src/test-switch.ts
@@ -40086,16 +40090,12 @@ var SETTINGS = {
   TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 }
 };
 function setting(name) {
-  const { def, min, max } = SETTINGS[name];
-  const raw = process.env[name]?.trim();
-  if (!raw) return def;
-  const n2 = Number(raw);
-  if (!Number.isFinite(n2) || n2 <= 0) {
-    process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number of milliseconds; using ${def}
+  const { value, invalid } = readSetting(name, SETTINGS[name]);
+  if (invalid !== null) {
+    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number of milliseconds; using ${value}
 `);
-    return def;
   }
-  return Math.min(max, Math.max(min, n2));
+  return value;
 }
 var KEEP = 4;
 var seen = /* @__PURE__ */ new Map();
@@ -40623,29 +40623,45 @@ function fromDoc(p) {
   unparsedOf.set(out, kept);
   return out;
 }
-function finishedAt(kind, r) {
-  const str = (v) => typeof v === "string" ? v : null;
-  if (kind === "stopwatches") return str(r.stopped_at);
-  return str(r.cancelled_at) ?? str(kind === "timers" ? r.expires_at : r.fires_at);
+var millisOf = (v) => typeof v === "string" ? [DateTime.fromISO(v).toMillis()] : [];
+function settledAt(kind, r) {
+  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at)];
+  return stamps.length > 0 ? Math.max(...stamps) : null;
+}
+function newestWritten(state) {
+  let newest = -Infinity;
+  for (const kind of KINDS) {
+    for (const r of Object.values(state[kind])) {
+      for (const field of ["started_at", "cancelled_at", "stopped_at", "notified_at"]) {
+        for (const ms of millisOf(r[field])) if (ms > newest) newest = ms;
+      }
+    }
+  }
+  return newest;
 }
 function pruneFinished(state, now3) {
-  const limit = now3 - retentionSettings().retentionDays * 864e5;
+  const period = retentionSettings().retentionDays * 864e5;
+  const old = [];
   for (const kind of KINDS) {
     const map2 = state[kind];
     for (const id of Object.keys(map2)) {
-      const at = finishedAt(kind, map2[id]);
-      if (at !== null && DateTime.fromISO(at).toMillis() < limit) delete map2[id];
+      const at = settledAt(kind, map2[id]);
+      if (at !== null && at < now3 - period) old.push([kind, id, at]);
     }
   }
+  if (old.length === 0) return;
+  const limit = Math.min(now3, newestWritten(state)) - period;
+  for (const [kind, id, at] of old) if (at < limit) delete state[kind][id];
 }
 var RecordLimitError = class extends Error {
 };
 function addRecord(state, kind, id, record2) {
-  const { maxRecords } = retentionSettings();
+  const { maxRecords, retentionDays } = retentionSettings();
   const count = KINDS.reduce((n2, k) => n2 + Object.keys(state[k]).length, 0);
   if (count >= maxRecords) {
+    const live = KINDS.reduce((n2, k) => n2 + Object.values(state[k]).filter((r) => settledAt(k, r) === null).length, 0);
     throw new RecordLimitError(
-      `The state file holds ${count} records, the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}); cancel or stop old ones, or wait until finished ones are removed`
+      `The state file holds ${count} records (${live} live, ${count - live} settled), the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}). Nothing was removed. Cancel or stop records you no longer need; a settled record is removed ${retentionDays} days after it settled`
     );
   }
   state[kind][id] = record2;

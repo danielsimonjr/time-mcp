@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { retentionSettings } from "./settings.js";
 import { markOf, mirrorPath, readHead, readText, setting, stateDir, type Doc } from "./store.js";
 
 const isObject = (v: unknown): v is Doc => !!v && typeof v === "object" && !Array.isArray(v);
@@ -9,8 +8,8 @@ const isObject = (v: unknown): v is Doc => !!v && typeof v === "object" && !Arra
 // The ECMAScript date time string format with a zone: every engine reads it the same way.
 const ZONED_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?(Z|[+-]\d{2}:\d{2})$/;
 
-/** True when a record of `map` is due: not cancelled or notified, its time passed, and inside the retention period. */
-function anyDue(map: unknown, field: string, now: number, oldest: number): boolean {
+/** True when a record of `map` is due: not cancelled or notified, and its time passed (however long ago). */
+function anyDue(map: unknown, field: string, now: number): boolean {
   if (!isObject(map)) return false;
   for (const rec of Object.values(map)) {
     if (!isObject(rec) || rec.cancelled_at || rec.notified_at) continue;
@@ -19,7 +18,7 @@ function anyDue(map: unknown, field: string, now: number, oldest: number): boole
     // here: Date.parse and luxon read a date alone or a time without a zone differently.
     const at = typeof v === "string" && ZONED_ISO.test(v) ? Date.parse(v) : NaN;
     if (Number.isNaN(at)) return true; // an unusual form: the full step decides
-    if (at <= now && at >= oldest) return true;
+    if (at <= now) return true;
   }
   return false;
 }
@@ -41,8 +40,7 @@ export function mayBeDue(now: number): boolean {
     // A copy with the mark repeats a revision; without the mark (or without revisions) it adds records.
     if (!head || !markOf(mirror)) docs.push(mirror);
   }
-  const oldest = now - retentionSettings().retentionDays * 86_400_000;
-  return docs.some((d) => !isObject(d) || anyDue(d.timers, "expires_at", now, oldest) || anyDue(d.alarms, "fires_at", now, oldest));
+  return docs.some((d) => !isObject(d) || anyDue(d.timers, "expires_at", now) || anyDue(d.alarms, "fires_at", now));
 }
 async function readStdin(): Promise<void> {
   return new Promise((resolve) => {

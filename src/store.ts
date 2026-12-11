@@ -23,28 +23,23 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readSetting, type Range } from "./settings.js";
 import { testSwitch } from "./test-switch.js";
 
-// Settings (milliseconds, from the environment; a blank, non-numeric, zero or
-// negative value gives the default, and a value out of range is clamped):
+// Settings in milliseconds (the rule of readSetting applies):
 //   TIME_MCP_LOCK_TIMEOUT_MS  how long a change tries again when other writers win (default 5000, 1 to 60000)
 //   TIME_MCP_HOOK_TIMEOUT_MS  the same bound for the notify hook (default 1000, 1 to 60000)
-// TIME_MCP_LOCK_STALE_MS is no longer read: no lease exists.
-const SETTINGS = {
+const SETTINGS: Record<"TIME_MCP_LOCK_TIMEOUT_MS" | "TIME_MCP_HOOK_TIMEOUT_MS", Range> = {
   TIME_MCP_LOCK_TIMEOUT_MS: { def: 5000, min: 1, max: 60_000 },
   TIME_MCP_HOOK_TIMEOUT_MS: { def: 1000, min: 1, max: 60_000 },
-} as const;
+};
 
 export function setting(name: keyof typeof SETTINGS): number {
-  const { def, min, max } = SETTINGS[name];
-  const raw = process.env[name]?.trim();
-  if (!raw) return def;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) {
-    process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number of milliseconds; using ${def}\n`);
-    return def;
+  const { value, invalid } = readSetting(name, SETTINGS[name]);
+  if (invalid !== null) {
+    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number of milliseconds; using ${value}\n`);
   }
-  return Math.min(max, Math.max(min, n));
+  return value;
 }
 
 /** Revisions kept below the highest one. */

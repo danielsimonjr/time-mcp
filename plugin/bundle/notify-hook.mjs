@@ -15,23 +15,27 @@ var __export = (target, all) => {
 };
 
 // src/settings.ts
-function positive(name) {
-  const { def, max } = RETENTION[name];
-  const n2 = Number(process.env[name]?.trim() || NaN);
-  if (!Number.isFinite(n2) || n2 < 1) return def;
-  return Math.min(max, Math.floor(n2));
+function readSetting(name, range) {
+  const raw = process.env[name]?.trim();
+  if (!raw) return { value: range.def, invalid: null };
+  const n2 = PLAIN_DECIMAL.test(raw) ? Number(raw) : NaN;
+  if (!(n2 > 0)) return { value: range.def, invalid: raw };
+  const held = Math.min(range.max, Math.max(range.min, n2));
+  return { value: range.whole ? Math.floor(held) : held, invalid: null };
 }
 function retentionSettings() {
-  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
+  return {
+    retentionDays: readSetting("TIME_MCP_RETENTION_DAYS", RETENTION_DAYS).value,
+    maxRecords: readSetting("TIME_MCP_MAX_RECORDS", MAX_RECORDS).value
+  };
 }
-var RETENTION;
+var PLAIN_DECIMAL, RETENTION_DAYS, MAX_RECORDS;
 var init_settings = __esm({
   "src/settings.ts"() {
     "use strict";
-    RETENTION = {
-      TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
-      TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
-    };
+    PLAIN_DECIMAL = /^(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/;
+    RETENTION_DAYS = { def: 30, min: 1, max: 36500, whole: true };
+    MAX_RECORDS = { def: 1e4, min: 1, max: 1e6, whole: true };
   }
 });
 
@@ -62,16 +66,12 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 function setting(name) {
-  const { def, min, max } = SETTINGS[name];
-  const raw = process.env[name]?.trim();
-  if (!raw) return def;
-  const n2 = Number(raw);
-  if (!Number.isFinite(n2) || n2 <= 0) {
-    process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number of milliseconds; using ${def}
+  const { value, invalid } = readSetting(name, SETTINGS[name]);
+  if (invalid !== null) {
+    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number of milliseconds; using ${value}
 `);
-    return def;
   }
-  return Math.min(max, Math.max(min, n2));
+  return value;
 }
 function unchangedFor(key, text) {
   const now2 = performance.now();
@@ -420,6 +420,7 @@ var SETTINGS, KEEP, seen, STALL_LIMIT, STALL_AGE_MS, RETRY_DELAYS_MS, TRANSIENT,
 var init_store = __esm({
   "src/store.ts"() {
     "use strict";
+    init_settings();
     init_test_switch();
     SETTINGS = {
       TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
@@ -26626,20 +26627,34 @@ function fromDoc(p) {
   unparsedOf.set(out, kept);
   return out;
 }
-function finishedAt(kind, r) {
-  const str = (v) => typeof v === "string" ? v : null;
-  if (kind === "stopwatches") return str(r.stopped_at);
-  return str(r.cancelled_at) ?? str(kind === "timers" ? r.expires_at : r.fires_at);
+function settledAt(kind, r) {
+  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at)];
+  return stamps.length > 0 ? Math.max(...stamps) : null;
+}
+function newestWritten(state) {
+  let newest = -Infinity;
+  for (const kind of KINDS) {
+    for (const r of Object.values(state[kind])) {
+      for (const field of ["started_at", "cancelled_at", "stopped_at", "notified_at"]) {
+        for (const ms of millisOf(r[field])) if (ms > newest) newest = ms;
+      }
+    }
+  }
+  return newest;
 }
 function pruneFinished(state, now2) {
-  const limit = now2 - retentionSettings().retentionDays * 864e5;
+  const period = retentionSettings().retentionDays * 864e5;
+  const old = [];
   for (const kind of KINDS) {
     const map2 = state[kind];
     for (const id of Object.keys(map2)) {
-      const at = finishedAt(kind, map2[id]);
-      if (at !== null && DateTime.fromISO(at).toMillis() < limit) delete map2[id];
+      const at = settledAt(kind, map2[id]);
+      if (at !== null && at < now2 - period) old.push([kind, id, at]);
     }
   }
+  if (old.length === 0) return;
+  const limit = Math.min(now2, newestWritten(state)) - period;
+  for (const [kind, id, at] of old) if (at < limit) delete state[kind][id];
 }
 function toDoc(state) {
   const kept = unparsedOf.get(state);
@@ -26691,7 +26706,7 @@ async function withState(fn, opts = {}) {
   queue = next.catch(() => void 0);
   return next;
 }
-var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, sleep, isPlainObject2, FORMAT, roundsLost, TURN_AFTER, TURN_LEASE_MS, BusyError, queue, inStep;
+var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, sleep, isPlainObject2, FORMAT, millisOf, roundsLost, TURN_AFTER, TURN_LEASE_MS, BusyError, queue, inStep;
 var init_state = __esm({
   "src/state.ts"() {
     "use strict";
@@ -26730,6 +26745,7 @@ var init_state = __esm({
     sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
     FORMAT = 1;
+    millisOf = (v) => typeof v === "string" ? [DateTime.fromISO(v).toMillis()] : [];
     roundsLost = [];
     TURN_AFTER = Number(testSwitch("TIME_MCP_TEST_TURN_AFTER")) || 3;
     TURN_LEASE_MS = Number(testSwitch("TIME_MCP_TEST_TURN_LEASE_MS")) || 250;
@@ -26806,9 +26822,7 @@ function labelPart(label) {
   return label ? ` '${printable(label)}'` : "";
 }
 function maxLines() {
-  const n2 = Number(process.env.TIME_MCP_HOOK_MAX_LINES?.trim() || NaN);
-  if (!Number.isFinite(n2) || n2 < 1) return MAX_LINES.def;
-  return Math.min(MAX_LINES.max, Math.floor(n2));
+  return readSetting("TIME_MCP_HOOK_MAX_LINES", MAX_LINES).value;
 }
 function collectNotifications(state, now2) {
   const lines = [];
@@ -26846,27 +26860,27 @@ var init_notify_step = __esm({
   "src/notify-step.ts"() {
     "use strict";
     init_luxon();
+    init_settings();
     init_state();
     init_text();
-    MAX_LINES = { def: 20, min: 1, max: 1e3 };
+    MAX_LINES = { def: 20, min: 1, max: 1e3, whole: true };
   }
 });
 
 // src/notify-hook.ts
-init_settings();
 init_store();
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 var isObject3 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var ZONED_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?(Z|[+-]\d{2}:\d{2})$/;
-function anyDue(map2, field, now2, oldest) {
+function anyDue(map2, field, now2) {
   if (!isObject3(map2)) return false;
   for (const rec of Object.values(map2)) {
     if (!isObject3(rec) || rec.cancelled_at || rec.notified_at) continue;
     const v = rec[field];
     const at = typeof v === "string" && ZONED_ISO.test(v) ? Date.parse(v) : NaN;
     if (Number.isNaN(at)) return true;
-    if (at <= now2 && at >= oldest) return true;
+    if (at <= now2) return true;
   }
   return false;
 }
@@ -26885,8 +26899,7 @@ function mayBeDue(now2) {
     }
     if (!head || !markOf(mirror)) docs.push(mirror);
   }
-  const oldest = now2 - retentionSettings().retentionDays * 864e5;
-  return docs.some((d) => !isObject3(d) || anyDue(d.timers, "expires_at", now2, oldest) || anyDue(d.alarms, "fires_at", now2, oldest));
+  return docs.some((d) => !isObject3(d) || anyDue(d.timers, "expires_at", now2) || anyDue(d.alarms, "fires_at", now2));
 }
 async function readStdin() {
   return new Promise((resolve) => {

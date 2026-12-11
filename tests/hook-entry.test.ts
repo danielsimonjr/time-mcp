@@ -52,11 +52,11 @@ describe("D12: the hook runs when started through a symlink", () => {
     expect(r.status).toBe(0);
     expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain("(tea00001) expired");
   });
-  it("writes nothing for a due record older than the retention period", () => {
+  it("announces a due record that nobody announced, however long ago it came due", () => {
     const old = { label: "old", started_at: "2020-01-01T00:00:00.000Z", expires_at: "2020-01-01T00:05:00.000Z", cancelled_at: null };
     writeFileSync(join(tmp, "state.json"), JSON.stringify({ timers: { old00001: old }, stopwatches: {}, alarms: {} }));
     const r = runHook(BUNDLE);
-    expect(readdirSync(tmp)).toEqual(["state.json"]);
-    expect(r.stdout).toBe("");
+    expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain("(old00001) expired");
+    expect(readdirSync(tmp)).toContain("state.r1.json");
   });
 });

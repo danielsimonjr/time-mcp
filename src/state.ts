@@ -236,27 +236,51 @@ function fromDoc(p: Record<string, unknown>): State {
 
 
 
+const millisOf = (v: unknown): number[] => (typeof v === "string" ? [DateTime.fromISO(v).toMillis()] : []);
+
 /**
- * The time a record finished, or null while it runs. A timer or alarm finishes
- * when it is cancelled, or else at its expiry or fire time (also without a
- * notification, so a setup without the hook does not grow for ever).
+ * When a record settled, or null while it is live. A stopwatch settles when it
+ * is stopped. A timer or alarm settles when it is cancelled or announced by the
+ * hook (the later of the two). A running timer or stopwatch, a pending alarm and
+ * a due record that nobody announced are live: they never age.
  */
-function finishedAt(kind: Kind, r: Record<string, unknown>): string | null {
-  const str = (v: unknown) => (typeof v === "string" ? v : null);
-  if (kind === "stopwatches") return str(r.stopped_at);
-  return str(r.cancelled_at) ?? str(kind === "timers" ? r.expires_at : r.fires_at);
+function settledAt(kind: Kind, r: Record<string, unknown>): number | null {
+  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at)];
+  return stamps.length > 0 ? Math.max(...stamps) : null;
 }
 
-/** Remove valid finished records older than the retention period. Kept malformed records stay. */
+/** The newest time that a start, cancel, stop or announcement wrote into the state. */
+function newestWritten(state: State): number {
+  let newest = -Infinity;
+  for (const kind of KINDS) {
+    for (const r of Object.values(state[kind] as Record<string, Record<string, unknown>>)) {
+      for (const field of ["started_at", "cancelled_at", "stopped_at", "notified_at"]) {
+        for (const ms of millisOf(r[field])) if (ms > newest) newest = ms;
+      }
+    }
+  }
+  return newest;
+}
+
+/**
+ * Remove settled records older than the retention period. Kept malformed
+ * records stay, and so does every live record. A record ages by its own settle
+ * time against the earlier of the clock and the newest time written in the
+ * state, so a clock that is set ahead for one call removes nothing early.
+ */
 export function pruneFinished(state: State, now: number): void {
-  const limit = now - retentionSettings().retentionDays * 86_400_000;
+  const period = retentionSettings().retentionDays * 86_400_000;
+  const old: Array<[Kind, string, number]> = [];
   for (const kind of KINDS) {
     const map = state[kind] as Record<string, Record<string, unknown>>;
     for (const id of Object.keys(map)) {
-      const at = finishedAt(kind, map[id]);
-      if (at !== null && DateTime.fromISO(at).toMillis() < limit) delete map[id];
+      const at = settledAt(kind, map[id]);
+      if (at !== null && at < now - period) old.push([kind, id, at]);
     }
   }
+  if (old.length === 0) return;
+  const limit = Math.min(now, newestWritten(state)) - period;
+  for (const [kind, id, at] of old) if (at < limit) delete (state[kind] as Record<string, unknown>)[id];
 }
 
 /** Thrown when a new record would pass TIME_MCP_MAX_RECORDS. */
@@ -264,11 +288,13 @@ export class RecordLimitError extends Error {}
 
 /** Add a new record, or throw RecordLimitError when the state holds the most records allowed. */
 export function addRecord<K extends Kind>(state: State, kind: K, id: string, record: State[K][string]): void {
-  const { maxRecords } = retentionSettings();
+  const { maxRecords, retentionDays } = retentionSettings();
   const count = KINDS.reduce((n, k) => n + Object.keys(state[k]).length, 0);
   if (count >= maxRecords) {
+    // The cap removes nothing: only age removes records, and a live record never ages.
+    const live = KINDS.reduce((n, k) => n + Object.values(state[k] as Record<string, Record<string, unknown>>).filter((r) => settledAt(k, r) === null).length, 0);
     throw new RecordLimitError(
-      `The state file holds ${count} records, the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}); cancel or stop old ones, or wait until finished ones are removed`,
+      `The state file holds ${count} records (${live} live, ${count - live} settled), the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}). Nothing was removed. Cancel or stop records you no longer need; a settled record is removed ${retentionDays} days after it settled`,
     );
   }
   (state[kind] as Record<string, unknown>)[id] = record;
@@ -358,8 +384,7 @@ export async function withState<T>(
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
   const run = () => commitLoop(
     (s) => {
-      // Before fn: fn sees only records inside the retention period, and the
-      // hook never shows a record that finished longer ago than that.
+      // Before fn: fn sees no settled record older than the retention period.
       pruneFinished(s, Date.now());
       return inStep.run(true, () => fn(s));
     },

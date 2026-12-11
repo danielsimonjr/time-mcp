@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **The state file is bounded.** Each change removes records that finished more than `TIME_MCP_RETENTION_DAYS` (default 30) ago. A start tool refuses a new record above `TIME_MCP_MAX_RECORDS` (default 10000) valid records.
+- **The state file is bounded, and a live record is never removed.** Each change removes records that settled (cancelled, announced by the hook, or stopped) more than `TIME_MCP_RETENTION_DAYS` (default 30) ago. A running timer or stopwatch, a pending alarm and a due record that nobody announced never age out, and the hook announces a due record of any age. A record ages against the earlier of the clock and the newest time written in the state, so a clock set ahead for one call removes nothing early. A start tool refuses a new record above `TIME_MCP_MAX_RECORDS` (default 10000) valid records, names the live and settled counts, and removes nothing.
+- **One rule for numeric settings.** A decimal number is held to the range of its setting and rounded down when the setting is a whole number; blank, text, a hexadecimal form, zero and a negative number give the default. `0x10` was accepted before; a number below 1 gave the default for the retention settings and now gives 1.
 - **Durations above 36500 days are refused** with "is too large". They threw a library internal error before.
 - **Invalid clock times are refused.** `today at 25:99`, `tomorrow at 24:00` and ISO times with an hour above 23 or a minute or second above 59 no longer roll into the next day.
 - **A DST-gap time is refused by `alarm_set`,** with the same message as `convert_time`. `alarm_set` moved it forward before. A time that occurs twice at a fall-back takes the earlier offset in both tools.

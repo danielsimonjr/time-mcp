@@ -1,6 +1,7 @@
 // The part of the notify hook that runs only when something may be due. It
 // loads luxon and zod, so the hook imports it only then.
 import { DateTime } from "luxon";
+import { readSetting, type Range } from "./settings.js";
 import { withState } from "./state.js";
 import { printable } from "./text.js";
 import type { State } from "./state.js";
@@ -30,12 +31,10 @@ function labelPart(label: string | null | undefined): string {
 }
 
 /** The most records one prompt shows (TIME_MCP_HOOK_MAX_LINES; default 20, 1 to 1000). */
-const MAX_LINES = { def: 20, min: 1, max: 1000 };
+const MAX_LINES: Range = { def: 20, min: 1, max: 1000, whole: true };
 
 export function maxLines(): number {
-  const n = Number(process.env.TIME_MCP_HOOK_MAX_LINES?.trim() || NaN);
-  if (!Number.isFinite(n) || n < 1) return MAX_LINES.def;
-  return Math.min(MAX_LINES.max, Math.floor(n));
+  return readSetting("TIME_MCP_HOOK_MAX_LINES", MAX_LINES).value;
 }
 
 /**

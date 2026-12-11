@@ -117,8 +117,15 @@ parsing.
   how long a change tries again when other writers win;
   `TIME_MCP_HOOK_TIMEOUT_MS` (default 1000, range 1 to 60000) is the same bound
   for the notification hook; `TIME_MCP_FSYNC` (default on; `0` turns the flush off).
-  A blank, non-numeric, zero or negative time gives the default.
-  `TIME_MCP_LOCK_STALE_MS` is read and ignored.
+  **Numeric settings** (every `TIME_MCP_*` number) follow one rule. A decimal
+  number (`30`, `2.5`, `1e3`) is held to the range of the setting, and a
+  whole-number setting then rounds down. A blank value, text (also `Infinity`
+  and `NaN`), a hexadecimal form (`0x10`), zero and a negative number give the
+  default. Examples for `TIME_MCP_RETENTION_DAYS` (range 1 to 36500): `0.5`
+  gives 1, `2.9` gives 2, `36501`, `1e300` and a number with 400 digits give
+  36500, `0`, `-3`, `abc` and `Infinity` give 30. A time setting writes a
+  warning to stderr when it falls back to the default; the other settings do
+  not.
   **With time-mcp 0.5.0 in the same folder:** 0.5.0 reads and writes only
   `state.json`, the copy of the highest revision, and drops the revision mark
   when it saves. The next change of this version merges a `state.json` without
@@ -128,14 +135,23 @@ parsing.
   write that lands between this version's check and its copy to `state.json`
   can be replaced by the copy, and 0.5.0 can overwrite a change it did not
   read. No change of this version that is in a revision is lost.
-- **Bounded state file.** Each change removes records that finished more than
-  `TIME_MCP_RETENTION_DAYS` (default 30, range 1 to 36500) ago: a timer or
-  alarm when it was cancelled, or else at its expiry or fire time; a stopwatch
-  when it was stopped. The list tools therefore show records of that period
-  only. A start tool refuses a new record when the file holds
-  `TIME_MCP_MAX_RECORDS` (default 10000, range 1 to 1000000) valid records. A
-  blank, non-numeric or non-positive value gives the default. Malformed records are
-  never removed and never counted. Unknown top-level keys are kept.
+- **Bounded state file.** Each change removes records that settled more than
+  `TIME_MCP_RETENTION_DAYS` (default 30, range 1 to 36500) ago. A record
+  settles when a timer or alarm is cancelled or announced by the hook (the later
+  of the two times counts), or when a stopwatch is stopped. A running timer or
+  stopwatch, a pending alarm, and a due timer or alarm that nobody announced
+  are live: no age and no cap removes them. The hook announces a due record
+  however long ago it came due; without the hook such a record stays until it
+  is cancelled. A record ages against the earlier of the clock and the newest
+  time written into the state (a start, cancel, stop or announcement), so a
+  clock that is set ahead for one call removes no live record and no record
+  early. After a long pause, the first change leaves old records and the next
+  change removes them. Removal is silent; the list tools show settled records of
+  that period only. A start tool refuses a new record when the file holds
+  `TIME_MCP_MAX_RECORDS` (default 10000, range 1 to 1000000) valid records. The
+  error names the live and the settled counts, and the cap removes nothing.
+  Malformed records are never removed and never counted. Unknown top-level keys
+  are kept.
 - **No silent data loss.** Only a missing state file means an empty state; any
   other read error fails the tool call and writes nothing. A record that fails
   validation (for example a timestamp that is not ISO 8601) is not shown, is
