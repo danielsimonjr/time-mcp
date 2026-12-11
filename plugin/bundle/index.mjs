@@ -43406,6 +43406,31 @@ function parseDuration2(s2) {
   }
   return total;
 }
+var WORD_UNITS = [
+  [/^(?:d|days?)$/i, 86400],
+  [/^(?:h|hrs?|hours?)$/i, 3600],
+  [/^(?:m|mins?|minutes?)$/i, 60],
+  [/^(?:s|secs?|seconds?)$/i, 1]
+];
+var WORD_PART_RE = /(\d+)\s*([a-z]+)\s*(?:,|and)?\s*/giy;
+function parseWordDuration(s2) {
+  const text = s2.trim();
+  WORD_PART_RE.lastIndex = 0;
+  let total = 0;
+  let parts = 0;
+  let m;
+  while (WORD_PART_RE.lastIndex < text.length && (m = WORD_PART_RE.exec(text))) {
+    const unit = WORD_UNITS.find(([re]) => re.test(m?.[2] ?? ""));
+    if (!unit) return null;
+    total += Number(m[1]) * unit[1];
+    parts++;
+  }
+  if (parts === 0 || WORD_PART_RE.lastIndex < text.length) return null;
+  if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
+    throw new DurationRangeError(`Duration '${text}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
+  }
+  return total;
+}
 function strictParse(s2, zone, now3) {
   const iso = ISO_RE.exec(s2);
   if (iso) {
@@ -43419,12 +43444,14 @@ function strictParse(s2, zone, now3) {
   }
   const rel = RELATIVE_IN_RE.exec(s2);
   if (rel) {
+    let seconds;
     try {
-      return now3.setZone(zone).plus({ seconds: parseDuration2(rel[1]) });
+      seconds = parseDuration2(rel[1]);
     } catch (err) {
       if (err instanceof DurationRangeError) throw err;
-      return null;
+      seconds = parseWordDuration(rel[1]);
     }
+    if (seconds !== null) return now3.setZone(zone).plus({ seconds });
   }
   const day = TODAY_AT_RE.exec(s2) ? 0 : TOMORROW_AT_RE.exec(s2) ? 1 : -1;
   if (day >= 0) {

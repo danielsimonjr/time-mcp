@@ -300,6 +300,8 @@ export async function withState<T>(
     mkdirSync(stateDir(), { recursive: true });
     return withFileLock(`${stateFile()}.lock`, async (stillHeld) => {
       const s = await loadState({ recoverCorrupt: true });
+      // Before fn: fn sees only records inside the retention period, and the
+      // hook never shows a record that finished longer ago than that.
       pruneFinished(s, Date.now());
       const result = await inStep.run(true, () => fn(s));
       if (!opts.saveIf || opts.saveIf(result)) await saveState(s, stillHeld);

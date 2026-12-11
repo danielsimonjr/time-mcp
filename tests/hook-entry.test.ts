@@ -11,7 +11,8 @@ let tmp: string;
 
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), "time-mcp-hook-"));
-  const expired = { label: "tea", started_at: "2020-01-01T00:00:00.000Z", expires_at: "2020-01-01T00:05:00.000Z", cancelled_at: null };
+  // Expired five minutes ago: inside the retention period.
+  const expired = { label: "tea", started_at: new Date(Date.now() - 600_000).toISOString(), expires_at: new Date(Date.now() - 300_000).toISOString(), cancelled_at: null };
   writeFileSync(join(tmp, "state.json"), JSON.stringify({ timers: { tea00001: expired }, stopwatches: {}, alarms: {} }));
 });
 
