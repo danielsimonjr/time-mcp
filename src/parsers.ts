@@ -5,6 +5,7 @@ import { resolveZone, wallClock } from "./time.js";
 const DURATION_RE = /^\s*(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?\s*$/;
 const BARE_NUMBER_RE = /^\s*\d+\s*$/;
 const RELATIVE_IN_RE = /^\s*in\s+(.+?)\s*$/i;
+const RELATIVE_FROM_NOW_RE = /^\s*(.+?)\s+(?:from\s+now|later)\s*$/i;
 const TODAY_AT_RE = /^\s*today\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
 const TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
 // Accepts "YYYY-MM-DD HH:MM[:SS][Z|+HH:MM]" or "YYYY-MM-DDTHH:MM[:SS][Z|+HH:MM]"; 'z' is the same as 'Z'.
@@ -40,16 +41,32 @@ export function parseDuration(s: string): number {
 }
 
 const WORD_UNITS: ReadonlyArray<[RegExp, number]> = [
+  [/^(?:w|wks?|weeks?)$/i, 7 * 86400],
   [/^(?:d|days?)$/i, 86400],
   [/^(?:h|hrs?|hours?)$/i, 3600],
   [/^(?:m|mins?|minutes?)$/i, 60],
   [/^(?:s|secs?|seconds?)$/i, 1],
 ];
-const WORD_PART_RE = /(\d+)\s*([a-z]+)\s*(?:,|and)?\s*/giy;
+const NUMBER_WORDS: ReadonlyArray<string> = [
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+  "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+];
+// <amount> <unit>, where the amount is a number, a number word, "a", "an" or "half a(n)".
+const WORD_PART_RE = /(half\s+an?|\d+(?:\.\d+)?|[a-z]+)\s*([a-z]+)\s*(?:,|and)?\s*/giy;
+
+function amount(word: string): number | null {
+  const w = word.toLowerCase().replace(/\s+/g, " ");
+  if (/^\d/.test(w)) return Number(w);
+  if (w === "a" || w === "an") return 1;
+  if (w === "half a" || w === "half an") return 0.5;
+  const i = NUMBER_WORDS.indexOf(w);
+  return i >= 0 ? i : null;
+}
 
 /**
- * Seconds of a duration in words ("2 hours", "1 hour 30 minutes", "3 days"),
- * or null when the text is not one. A day is 86400 seconds.
+ * Seconds of a duration in words ("2 hours", "an hour", "two hours", "half an
+ * hour", "1.5 hours", "1 hour 30 minutes", "2 weeks"), or null when the text is
+ * not one. A day is 86400 seconds; a fraction of a second is rounded.
  */
 function parseWordDuration(s: string): number | null {
   const text = s.trim();
@@ -59,11 +76,13 @@ function parseWordDuration(s: string): number | null {
   let m: RegExpExecArray | null;
   while (WORD_PART_RE.lastIndex < text.length && (m = WORD_PART_RE.exec(text))) {
     const unit = WORD_UNITS.find(([re]) => re.test(m?.[2] ?? ""));
-    if (!unit) return null;
-    total += Number(m[1]) * unit[1];
+    const n = amount(m[1]);
+    if (!unit || n === null) return null;
+    total += n * unit[1];
     parts++;
   }
   if (parts === 0 || WORD_PART_RE.lastIndex < text.length) return null;
+  total = Math.round(total);
   if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
     throw new DurationRangeError(`Duration '${text}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
   }
@@ -82,7 +101,7 @@ function strictParse(s: string, zone: string, now: DateTime): DateTime | null {
     if (!dt.isValid) throw new Error(`Invalid date or time: '${s.trim()}'`);
     return dt;
   }
-  const rel = RELATIVE_IN_RE.exec(s);
+  const rel = RELATIVE_IN_RE.exec(s) ?? RELATIVE_FROM_NOW_RE.exec(s);
   if (rel) {
     // A relative time is counted from the current instant, never from wall-clock fields.
     let seconds: number | null;
