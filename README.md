@@ -64,38 +64,48 @@ parsing.
   env var; a blank value counts as absent). UTF-8 throughout — emoji and
   accented labels round-trip cleanly.
 - **Changes by revision, no lock.** Each change is a new file
-  `state.r<N>.json`, and the file with the highest `N` is the state.
-  A writer reads revision `N`, writes the new content to its own temporary
-  file, and links that file to the name of revision `N+1`.
-  The link fails when the name exists, so exactly one writer gets each number.
+  `state.r<N>.json`; the highest `N` that parses is the state.
+  A writer reads revision `N`, writes the new content to its own temporary file,
+  closes it, and links it to the name of revision `N+1`.
+  The link fails when the name exists, so one writer takes each number, and a
+  revision name appears only with its complete content.
   A writer that loses reads the new state and applies its change again.
-  Old revisions are removed lowest first; the removal stops at a revision whose
-  writer still runs. A writer that links a removed number below the highest
-  revision sees that revision `N+1` does not name it as parent, and applies its
-  change again. No step depends on time, a lease or a process that must finish,
-  so a killed writer blocks nobody. The design assumes that a link and an
-  exclusive create are atomic, that all writers run on one computer (the
-  process check), and that the folder is on a local file system.
-  A file system without hard links (FAT, exFAT, some shares) uses an exclusive
-  create instead. A revision that does not parse (a fallback write in progress,
-  or a file emptied by a power loss: no file is flushed) is skipped by readers;
-  no writer builds over it, so changes fail until it is complete or removed by
-  hand. A writer that lost twice creates
-  `state.turn` so that others wait for it; this file only orders attempts, and
-  a turn of a dead process or older than a quarter of the bound is ignored.
-  `state.json` is a copy of the highest revision for older versions and people.
-  Settings (milliseconds): `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000, range 1
-  to 60000) bounds how long a change tries again when other writers win;
+  Every revision names its parent by a random id, so a writer that takes a
+  number freed by the removal of old revisions sees that the next revision does
+  not name it, and applies its change again.
+  Removal keeps 4 revisions below the highest and waits for a writer that still
+  runs (for at most 64 revisions and 2 minutes, so a reused process id cannot
+  stop it for ever).
+  Without hard links (FAT, exFAT, some shares) a writer first claims the number
+  with an exclusive create of `state.r<N>.claim`, then renames a complete file
+  to the revision name; a claim of a dead process, or older than 10 s, is
+  skipped and the writer takes the next number.
+  A killed writer therefore blocks nobody, and no clock or lease decides safety.
+  The design assumes atomic links, exclusive creates and renames, a local file
+  system, and that all writers run on one computer.
+  **Power loss:** each revision file is flushed before it gets its name (about
+  3 ms); the folder is not flushed, so a power loss can lose the last changes
+  whose names had not reached the disk. A revision that does not parse after a
+  crash is renamed to `state.r<N>.json.damaged-<id>` (never deleted), and the
+  state continues from the newest revision that parses, with one warning.
+  A revision with a `format` above this version's is refused with a message,
+  never overwritten. A writer that lost twice creates `state.turn` so that
+  others wait for it; this file only orders attempts.
+  Settings: `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000, range 1 to 60000) bounds
+  how long a change tries again when other writers win;
   `TIME_MCP_HOOK_TIMEOUT_MS` (default 1000, range 1 to 60000) is the same bound
-  for the notification hook. A blank, non-numeric, zero or negative value gives
-  the default. `TIME_MCP_LOCK_STALE_MS` is read and ignored.
-  **With time-mcp 0.5.0 in the same folder:** 0.5.0 takes no lock and reads and
-  writes only `state.json`. This version merges a `state.json` that has no
-  revision mark into the next change; a record only gains values (a cancel,
-  stop or notification time), so the merge keeps the changes of both. A 0.5.0
-  write that lands between this version's read and its copy to `state.json` can
-  be replaced by the copy, and 0.5.0 can overwrite a change it did not read.
-  No change of this version that is in a revision is lost.
+  for the notification hook; `TIME_MCP_FSYNC` (default on; `0` turns the flush off).
+  A blank, non-numeric, zero or negative time gives the default.
+  `TIME_MCP_LOCK_STALE_MS` is read and ignored.
+  **With time-mcp 0.5.0 in the same folder:** 0.5.0 reads and writes only
+  `state.json`, the copy of the highest revision, and drops the revision mark
+  when it saves. The next change of this version merges a `state.json` without
+  the mark: it adds records that are missing and fields that are not set. 0.5.0
+  never deletes a record and every field is set once (a cancel, stop or
+  notification time), so the merge cannot bring back a cancelled alarm. A 0.5.0
+  write that lands between this version's check and its copy to `state.json`
+  can be replaced by the copy, and 0.5.0 can overwrite a change it did not
+  read. No change of this version that is in a revision is lost.
 - **Bounded state file.** Each change removes records that finished more than
   `TIME_MCP_RETENTION_DAYS` (default 30, range 1 to 36500) ago: a timer or
   alarm when it was cancelled, or else at its expiry or fire time; a stopwatch
