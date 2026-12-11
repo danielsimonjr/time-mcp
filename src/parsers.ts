@@ -12,6 +12,9 @@ const TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i
 const ISO_RE =
   /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?([Zz]|[+-]\d{2}:?\d{2})?\s*$/;
 
+/** Words that may stand next to a time without changing it ("at 5pm", "on friday"). */
+const FILLER_RE = /\b(?:at|on|by|around|the)\b/gi;
+
 /** The longest accepted duration, in days. Longer values leave the supported date range. */
 export const MAX_DURATION_DAYS = 36500;
 const MAX_DURATION_SECONDS = MAX_DURATION_DAYS * 86400;
@@ -139,12 +142,28 @@ export function parseAlarmTime(s: string, tzName?: string | null, now: DateTime 
   const reference = { instant: now.toJSDate(), timezone: now.setZone(zone).offset };
   const [result] = chrono.parse(s, reference, { forwardDate: true });
   if (result) {
+    // Text that chrono did not read ("tomorrow 9": the 9) would be dropped without a word and
+    // give a wrong time: refuse it. Only filler words ("at", "on", "by") may stay unread.
+    const unread = `${s.slice(0, result.index)} ${s.slice(result.index + result.text.length)}`.replace(FILLER_RE, " ").replace(/[\s,.;:!]+/g, " ").trim();
+    if (unread) throw new Error(`Could not parse alarm time: '${s}' (text not understood: '${unread}')`);
     const start = result.start;
     // An explicit zone in the text, or a relative phrase ("in 2 hours"): chrono's instant is exact.
     if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
     // A wall-clock reading: rebuild it in the IANA zone, so the offset on that
     // date applies (not today's offset) and the wall-clock rules hold.
-    return wallClock(zone, {
+    // A weekday without a modifier ("friday 14:00", "friday"): the next occurrence of that weekday
+    // and time, today when the time is still ahead. chrono's own forward step depends on the zone
+    // offset, so the day is chosen here.
+    if (start.isCertain("weekday") && !start.isCertain("day") && !/\b(?:next|last|past|previous|this)\b/i.test(result.text)) {
+      const today = now.setZone(zone);
+      const weekday = start.get("weekday") || 7; // chrono: 0 is Sunday; luxon: 7 is Sunday
+      for (let days = (weekday - today.weekday + 7) % 7; ; days += 7) {
+        const day = today.plus({ days });
+        const at = wallClock(zone, { year: day.year, month: day.month, day: day.day, hour: start.get("hour") ?? 12, minute: start.get("minute") ?? 0, second: start.get("second") ?? 0 });
+        if (at > now) return at;
+      }
+    }
+    const at = wallClock(zone, {
       year: start.get("year") ?? now.year,
       month: start.get("month") ?? now.month,
       day: start.get("day") ?? now.day,
@@ -152,6 +171,15 @@ export function parseAlarmTime(s: string, tzName?: string | null, now: DateTime 
       minute: start.get("minute") ?? 0,
       second: start.get("second") ?? 0,
     });
+    // One rule for every bare time of day (5pm, noon, midnight, tonight, this evening): a time
+    // that is not after the current instant means its next occurrence, on the next calendar day.
+    // A phrase that names a day (a weekday, a date, tomorrow) is not rolled.
+    const namesDay = start.isCertain("weekday") || (start.isCertain("day") && !/\btonight\b/i.test(result.text));
+    if (!namesDay && at <= now) {
+      const d = at.plus({ days: 1 });
+      return wallClock(zone, { year: d.year, month: d.month, day: d.day, hour: at.hour, minute: at.minute, second: at.second });
+    }
+    return at;
   }
   throw new Error(`Could not parse alarm time: '${s}'`);
 }

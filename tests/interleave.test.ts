@@ -95,7 +95,7 @@ describe(`a writer killed at any point blocks nobody and loses nothing committed
   beforeEach(setPath);
 
   for (const point of POINTS) {
-    // After the link, A's revision is committed and must survive; before it, A changed nothing.
+    // After the rename, A's revision is committed and must survive; before it, A changed nothing.
     const committed = point === "renamed" || point === "committed";
     it(`A killed after "${point}": the next writer succeeds at once`, async () => {
       await seed();

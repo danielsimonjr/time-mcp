@@ -18,32 +18,33 @@
 // A `state.json` without the revision mark was written by another program.
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync,
+  closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync,
   renameSync, unlinkSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readSetting, type Range } from "./settings.js";
+import { testSwitch } from "./test-switch.js";
 
-// Settings (milliseconds, from the environment; a blank, non-numeric, zero or
-// negative value gives the default, and a value out of range is clamped):
+// Settings in milliseconds (the rule of readSetting applies):
 //   TIME_MCP_LOCK_TIMEOUT_MS  how long a change tries again when other writers win (default 5000, 1 to 60000)
 //   TIME_MCP_HOOK_TIMEOUT_MS  the same bound for the notify hook (default 1000, 1 to 60000)
-// TIME_MCP_LOCK_STALE_MS is no longer read: no lease exists.
-const SETTINGS = {
+//   TIME_MCP_MAX_STATE_BYTES  the largest file the store reads, in bytes (default 33554432 = 32 MiB, 1024 to 1 GiB)
+const SETTINGS: Record<"TIME_MCP_LOCK_TIMEOUT_MS" | "TIME_MCP_HOOK_TIMEOUT_MS" | "TIME_MCP_MAX_STATE_BYTES", Range> = {
   TIME_MCP_LOCK_TIMEOUT_MS: { def: 5000, min: 1, max: 60_000 },
   TIME_MCP_HOOK_TIMEOUT_MS: { def: 1000, min: 1, max: 60_000 },
-} as const;
+  TIME_MCP_MAX_STATE_BYTES: { def: 32 * 1024 * 1024, min: 1024, max: 1024 * 1024 * 1024, whole: true },
+};
+
+const warned = new Set<string>();
 
 export function setting(name: keyof typeof SETTINGS): number {
-  const { def, min, max } = SETTINGS[name];
-  const raw = process.env[name]?.trim();
-  if (!raw) return def;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) {
-    process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number of milliseconds; using ${def}\n`);
-    return def;
+  const { value, invalid } = readSetting(name, SETTINGS[name]);
+  if (invalid !== null && !warned.has(`${name}=${invalid}`)) {
+    warned.add(`${name}=${invalid}`); // once per process: the store reads this setting often
+    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number; using ${value}\n`);
   }
-  return Math.min(max, Math.max(min, n));
+  return value;
 }
 
 /** Revisions kept below the highest one. */
@@ -84,7 +85,7 @@ const TMP_RE = /^state\.t(\d+)-([0-9a-f]{24})\.json$/;
 /** The mark that every revision carries under the key `revision`. */
 export interface Mark { n: number; id: string; parent: string; pid: number }
 export type Doc = Record<string, unknown>;
-export interface Head { n: number; id: string; doc: Doc }
+export interface Head { n: number; id: string; doc: Doc; text: string }
 
 /** The state folder. A blank TIME_MCP_STATE_DIR counts as absent. */
 export function stateDir(): string {
@@ -107,7 +108,7 @@ function sleepSync(ms: number): void {
  */
 const pausedAt = new Set<string>();
 export function pausePoint(point: string): void {
-  const spec = process.env.TIME_MCP_TEST_PAUSE;
+  const spec = testSwitch("TIME_MCP_TEST_PAUSE");
   if (!spec) return;
   const colon = spec.indexOf(":");
   const points = spec.slice(0, colon).split("+");
@@ -144,12 +145,30 @@ function numbersOf(names: string[], re: RegExp): number[] {
   return out.sort((a, b) => a - b);
 }
 
-/** File text, or null when it does not exist. Transient Windows errors are retried. */
+/** Thrown, before any byte is read, when a file is larger than TIME_MCP_MAX_STATE_BYTES. */
+export class FileTooLargeError extends Error {}
+
+/**
+ * File text, or null when it does not exist. Transient Windows errors are
+ * retried. A file larger than TIME_MCP_MAX_STATE_BYTES is refused before it is
+ * read, so a hand-edited or hostile file costs no memory and nothing is changed.
+ */
 export function readText(path: string): string | null {
   for (let attempt = 0; ; attempt++) {
     try {
-      return readFileSync(path, "utf8");
+      const fd = openSync(path, "r");
+      try {
+        const size = fstatSync(fd).size;
+        const limit = setting("TIME_MCP_MAX_STATE_BYTES");
+        if (size > limit) {
+          throw new FileTooLargeError(`The state file ${path} is ${size} bytes, more than the limit of ${limit} bytes (TIME_MCP_MAX_STATE_BYTES); nothing was changed. Check the file, or raise the limit`);
+        }
+        return readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
     } catch (err) {
+      if (err instanceof FileTooLargeError) throw err;
       if (code(err) === "ENOENT") return null;
       if (TRANSIENT.has(code(err)) && attempt < RETRY_DELAYS_MS.length) {
         sleepSync(RETRY_DELAYS_MS[attempt]);
@@ -183,15 +202,15 @@ function parseDoc(text: string): Doc | null {
 function headOf(text: string, n: number): Head | null {
   const doc = parseDoc(text);
   const mark = markOf(doc);
-  return doc && mark && mark.n === n ? { n, id: mark.id, doc } : null;
+  return doc && mark && mark.n === n ? { n, id: mark.id, doc, text } : null;
 }
 
 /**
  * The highest complete revision, or null when none exists. A listed name that
  * is gone when read was removed as old: the list is read again.
  *
- * A revision name appears only with its complete content (a link or a rename of
- * a closed file), so a revision that does not parse is damage: a crash of the
+ * A revision name appears only with its complete content (a rename of a
+ * closed file), so a revision that does not parse is damage: a crash of the
  * computer before the data reached the disk, or a file that a person changed.
  * It can never become readable. Readers skip it. With `repair` (writers only),
  * each such revision above the newest one that parses is read once more after
@@ -250,7 +269,7 @@ export function processAlive(pid: number): boolean {
   }
 }
 function removeQuietly(path: string): void {
-  try { unlinkSync(path); } catch { /* gone already, or busy: removal tries again later */ }
+  try { io.unlink(path); } catch { /* gone already, or busy: removal tries again later */ }
 }
 
 /** Write a new file that no other process can have open. */
@@ -269,7 +288,7 @@ function writeNew(path: string, text: string, flush = false): void {
 const durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
 
 /** The file operations whose Windows errors the store classifies; tests replace them to force errors. */
-export const io = { writeNew, rename: renameSync };
+export const io = { writeNew, rename: renameSync, unlink: unlinkSync };
 
 // One path on every file system: a writer creates `state.r<N>.claim` (exclusive create), writes
 // and flushes a complete copy, and renames it to the revision name. A rename replaces an
@@ -349,13 +368,26 @@ function isCommitted(dir: string, n: number, id: string, deadline: number): bool
 }
 
 /**
+ * Run a step that creates a file. When the file system refuses (permission, a
+ * read-only folder, a full disk, a path that is not a folder), the error has one
+ * clear message that names the folder and the code, and nothing was changed.
+ */
+function guarded<T>(dir: string, step: () => T): T {
+  try {
+    return step();
+  } catch (err) {
+    throw new Error(`Cannot write to the state folder ${dir} (${code(err) || (err as Error).message}); nothing was changed`, { cause: err });
+  }
+}
+
+/**
  * Try to commit `body` as the revision after `base` (null: the first one).
  * True when committed; false when another writer took the number first (read
  * again and apply the change again). After the commit test, nothing throws.
  * `deadline` is a performance.now() time: a step of the wall clock changes nothing.
  */
 export function commit(dir: string, base: { n: number; id: string } | null, body: Doc, foreignText: string | null, deadline: number): boolean {
-  mkdirSync(dir, { recursive: true });
+  guarded(dir, () => mkdirSync(dir, { recursive: true }));
   let n = (base?.n ?? 0) + 1;
   const id = randomBytes(12).toString("hex");
   const textFor = (k: number) => JSON.stringify({ ...body, revision: { n: k, id, parent: base?.id ?? "", pid: process.pid } satisfies Mark }, null, 2);
@@ -364,16 +396,19 @@ export function commit(dir: string, base: { n: number; id: string } | null, body
   let taken = false;
   let claimed: number | null = null;
   try {
-    writeNew(tmp, ""); // the "writer not finished" evidence for removal, named by this revision's id
+    guarded(dir, () => writeNew(tmp, "")); // the "writer not finished" evidence for removal, named by this revision's id
     pausePoint("temp");
-    const m = claimByRename(dir, n);
+    // A slow disk: past the deadline, no new phase starts. Nothing is committed before the rename.
+    if (performance.now() > deadline) return false;
+    const m = guarded(dir, () => claimByRename(dir, n));
     if (m === null) return false;
     claimed = m;
     n = m;
     const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     try {
-      writeNew(copy, textFor(n), durable());
+      guarded(dir, () => writeNew(copy, textFor(n), durable()));
       pausePoint("claimed");
+      if (performance.now() > deadline) return false;
       try {
         renameRetry(copy, revPath(dir, n));
         taken = true;
@@ -513,10 +548,10 @@ function collect(dir: string): void {
       // (that writer then reads "lost" and applies its change again, which every change allows).
       if (mark && existsSync(tmpPath(dir, mark.pid, mark.id)) && !stalled(dir, mark, r, top)) {
         if (processAlive(mark.pid)) break;
-        unlinkSync(tmpPath(dir, mark.pid, mark.id));
+        io.unlink(tmpPath(dir, mark.pid, mark.id));
       }
       pausePoint("removal");
-      unlinkSync(revPath(dir, r));
+      io.unlink(revPath(dir, r));
     }
     const names = readdirSync(dir);
     // Revisions go lowest first, so a claim below the lowest revision is a removed or skipped number.

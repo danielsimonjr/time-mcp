@@ -303,19 +303,21 @@ export const HANDLERS: Record<string, ToolHandler> = {
   async timer_cancel(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
     let found = false;
+    let changed = false;
     let view: ReturnType<typeof timerView> | null = null;
     await withState(async (s) => {
       found = false; // each attempt starts again: an earlier attempt that lost the race left no result
+      changed = false;
       view = null;
       const r = getRecord(s.timers, timer_id);
       if (!r) return;
       const now = DateTime.utc();
       const nowStr = now.toISO();
       if (!nowStr) throw new Error("DateTime.utc().toISO() returned null");
-      if (!r.cancelled_at) r.cancelled_at = nowStr;
+      if (!r.cancelled_at) { r.cancelled_at = nowStr; changed = true; }
       found = true;
       view = timerView(timer_id, r, now);
-    });
+    }, { saveIf: () => changed }); // an unknown id or a repeated cancel writes no revision
     if (!found) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
     return JSON.stringify({ status: "ok", timer: view });
   },
@@ -346,19 +348,21 @@ export const HANDLERS: Record<string, ToolHandler> = {
   async stopwatch_stop(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     let found = false;
+    let changed = false;
     let view: ReturnType<typeof stopwatchView> | null = null;
     await withState(async (s) => {
       found = false; // each attempt starts again: an earlier attempt that lost the race left no result
+      changed = false;
       view = null;
       const r = getRecord(s.stopwatches, stopwatch_id);
       if (!r) return;
       const now = DateTime.utc();
       const nowStr = now.toISO();
       if (!nowStr) throw new Error("DateTime.utc().toISO() returned null");
-      if (!r.stopped_at) r.stopped_at = nowStr;
+      if (!r.stopped_at) { r.stopped_at = nowStr; changed = true; }
       found = true;
       view = stopwatchView(stopwatch_id, r, now);
-    });
+    }, { saveIf: () => changed }); // an unknown id or a repeated stop writes no revision
     if (!found) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
     return JSON.stringify({ status: "ok", stopwatch: view });
   },
@@ -412,19 +416,21 @@ export const HANDLERS: Record<string, ToolHandler> = {
   async alarm_cancel(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
     let found = false;
+    let changed = false;
     let view: ReturnType<typeof alarmView> | null = null;
     await withState(async (s) => {
       found = false; // each attempt starts again: an earlier attempt that lost the race left no result
+      changed = false;
       view = null;
       const r = getRecord(s.alarms, alarm_id);
       if (!r) return;
       const now = DateTime.utc();
       const nowStr = now.toISO();
       if (!nowStr) throw new Error("DateTime.utc().toISO() returned null");
-      if (!r.cancelled_at) r.cancelled_at = nowStr;
+      if (!r.cancelled_at) { r.cancelled_at = nowStr; changed = true; }
       found = true;
       view = alarmView(alarm_id, r, now);
-    });
+    }, { saveIf: () => changed }); // an unknown id or a repeated cancel writes no revision
     if (!found) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
     return JSON.stringify({ status: "ok", alarm: view });
   },

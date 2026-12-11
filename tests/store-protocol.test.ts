@@ -1,5 +1,5 @@
 // Attacks on the revision protocol: freed numbers, hostile names, damaged
-// revisions after a crash, and the fallback without hard links.
+// revisions after a crash, and busy errors from the file system.
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -149,6 +149,25 @@ describe("Windows busy errors (a name under removal, a held file) mean: look aga
       });
     }
   }
+});
+
+describe("a busy removal of an old revision", () => {
+  it("never fails the change, and a later change removes the revision", async () => {
+    for (let i = 0; i < 7; i++) await withState((s) => { s.timers[`seed000${i}`] = timer; });
+    const real = io.unlink;
+    io.unlink = (p) => { if (/state\.r\d+\.json$/.test(String(p))) throw Object.assign(new Error("EBUSY: forced"), { code: "EBUSY" }); real(p); };
+    try {
+      await withState((s) => { s.timers.during01 = timer; }); // removal fails inside this change: the change still commits
+    } finally {
+      io.unlink = real;
+    }
+    expect((await ids()).includes("during01")).toBe(true);
+    const crowded = listRevs(tmp).length;
+    expect(crowded).toBeGreaterThan(5);
+    await withState((s) => { s.timers.after001 = timer; });
+    expect(listRevs(tmp).length).toBeLessThan(crowded); // the revisions that were busy are removed now
+    expect(listRevs(tmp).length).toBeLessThanOrEqual(6);
+  });
 });
 
 describe("first start and upgrade", () => {

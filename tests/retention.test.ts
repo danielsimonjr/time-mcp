@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from "bun:te
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DateTime } from "luxon";
 import { HANDLERS } from "../src/tools.js";
 import { retentionSettings } from "../src/state.js";
 
@@ -35,13 +36,14 @@ describe("finished records older than the retention period are removed on the ne
       timers: {
         oldcanc1: { label: null, started_at: OLD, expires_at: OLD, cancelled_at: OLD },
         oldnoti1: { label: null, started_at: OLD, expires_at: OLD, cancelled_at: null, notified_at: OLD },
-        olddue01: { label: null, started_at: OLD, expires_at: OLD, cancelled_at: null }, // expired long ago, never notified
+        olddue01: { label: null, started_at: OLD, expires_at: OLD, cancelled_at: null }, // expired long ago, never announced: live
         running1: { label: null, started_at: OLD, expires_at: FUTURE, cancelled_at: null },
-        bad00001: { label: 5 }, // malformed: kept, never counted as finished
+        bad00001: { label: 5 }, // malformed: kept, never counted as settled
       },
       stopwatches: {
         oldstop1: { label: null, started_at: OLD, stopped_at: OLD },
         oldrun01: { label: null, started_at: OLD, stopped_at: null },
+        fresh001: { label: null, started_at: new Date().toISOString(), stopped_at: null }, // recent: the state's newest time is now
       },
       alarms: {
         oldcanc2: { label: null, fires_at: FUTURE, cancelled_at: OLD },
@@ -51,8 +53,8 @@ describe("finished records older than the retention period are removed on the ne
     }));
     const r = JSON.parse(await HANDLERS.stopwatch_start({}));
     const d = onDisk();
-    expect(Object.keys(d.timers).sort()).toEqual(["bad00001", "running1"]);
-    expect(Object.keys(d.stopwatches).sort()).toEqual(["oldrun01", r.stopwatch_id].sort());
+    expect(Object.keys(d.timers).sort()).toEqual(["bad00001", "olddue01", "running1"]);
+    expect(Object.keys(d.stopwatches).sort()).toEqual(["fresh001", "oldrun01", r.stopwatch_id].sort());
     expect(Object.keys(d.alarms)).toEqual(["recent01"]); // fired one day ago: inside the period
   });
 
@@ -63,13 +65,80 @@ describe("finished records older than the retention period are removed on the ne
     expect(readFileSync(file(), "utf8")).toBe(text);
   });
 
-  it("settings: blank or bad values give the defaults", () => {
-    process.env.TIME_MCP_RETENTION_DAYS = "abc";
-    process.env.TIME_MCP_MAX_RECORDS = "-3";
-    expect(retentionSettings()).toEqual({ retentionDays: 30, maxRecords: 10000 });
-    process.env.TIME_MCP_RETENTION_DAYS = "2";
+  it("settings: one rule for every value", () => {
+    // [text, days]: blank, text, hexadecimal, zero and negative give the default;
+    // a decimal number is held to 1..36500 and rounded down.
+    const table: Array<[string, number]> = [
+      ["", 30], ["   ", 30], ["abc", 30], ["0x10", 30], ["0b11", 30], ["Infinity", 30], ["NaN", 30], ["-3", 30], ["0", 30], ["0.0", 30], ["1,5", 30], ["5 days", 30],
+      ["0.5", 1], ["1", 1], ["2", 2], ["2.9", 2], [" 7 ", 7], ["1e1", 10], ["1e300", 36500], ["36500", 36500], ["36501", 36500], ["9".repeat(400), 36500],
+    ];
+    for (const [text, days] of table) {
+      process.env.TIME_MCP_RETENTION_DAYS = text;
+      expect({ text, days: retentionSettings().retentionDays }).toEqual({ text, days });
+    }
     process.env.TIME_MCP_MAX_RECORDS = "5";
-    expect(retentionSettings()).toEqual({ retentionDays: 2, maxRecords: 5 });
+    expect(retentionSettings().maxRecords).toBe(5);
+    process.env.TIME_MCP_MAX_RECORDS = "9999999";
+    expect(retentionSettings().maxRecords).toBe(1_000_000);
+  });
+});
+
+const DAY = 86_400_000;
+const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+const ahead = (days: number) => new Date(Date.now() + days * DAY).toISOString();
+
+describe("a live record never ages out", () => {
+  it("a running stopwatch that is 31 days old stays", async () => {
+    writeFileSync(file(), JSON.stringify({ timers: {}, stopwatches: { run00001: { label: null, started_at: ago(31), stopped_at: null } }, alarms: {} }));
+    await HANDLERS.stopwatch_start({});
+    expect(Object.keys(onDisk().stopwatches)).toContain("run00001");
+  });
+
+  it("an alarm that came due 40 days ago while no hook ran stays, and the hook announces it once", async () => {
+    writeFileSync(file(), JSON.stringify({ timers: {}, stopwatches: {}, alarms: { due00001: { label: null, fires_at: ago(40), cancelled_at: null } } }));
+    await HANDLERS.stopwatch_start({});
+    expect(Object.keys(onDisk().alarms)).toEqual(["due00001"]);
+    const { collectNotifications } = await import("../src/notify-step.js");
+    const { loadState } = await import("../src/state.js");
+    const s = await loadState();
+    expect(collectNotifications(s, DateTime.utc()).lines[0]).toContain("(due00001) fired 40d ago");
+    expect(s.alarms.due00001.notified_at).toBeString();
+  });
+
+  it("an announced alarm ages from its announcement, not from its fire time", async () => {
+    const alarms = { seen0001: { label: null, fires_at: ago(40), cancelled_at: null, notified_at: ago(1) }, seen0002: { label: null, fires_at: ago(40), cancelled_at: null, notified_at: ago(32) } };
+    writeFileSync(file(), JSON.stringify({ timers: {}, stopwatches: {}, alarms }));
+    await HANDLERS.stopwatch_start({});
+    expect(Object.keys(onDisk().alarms)).toEqual(["seen0001"]);
+  });
+
+  it("after a long idle, the first change keeps the old settled records and the next one removes them", async () => {
+    // Two passes are needed: one change cannot tell an idle of 100 days from a clock that jumped 100
+    // days ahead. The first change writes a time that the clock gives; the next one trusts it.
+    writeFileSync(file(), JSON.stringify({
+      timers: { old00001: { label: null, started_at: ago(110), expires_at: ago(109), cancelled_at: ago(100) } },
+      stopwatches: { old00002: { label: null, started_at: ago(110), stopped_at: ago(100) } },
+      alarms: {},
+    }));
+    await HANDLERS.stopwatch_start({});
+    expect(Object.keys(onDisk().timers)).toEqual(["old00001"]);
+    await HANDLERS.stopwatch_start({});
+    expect(Object.keys(onDisk().timers)).toEqual([]);
+    expect(Object.keys(onDisk().stopwatches)).toHaveLength(2); // the two new ones; old00002 is gone
+  });
+
+  it("a clock a year ahead for one call removes no live record and no record settled a day ago", async () => {
+    const { loadState, pruneFinished } = await import("../src/state.js");
+    writeFileSync(file(), JSON.stringify({
+      timers: { run00001: { label: null, started_at: ago(1), expires_at: ahead(1), cancelled_at: null }, gone0001: { label: null, started_at: ago(90), expires_at: ago(80), cancelled_at: ago(80) } },
+      stopwatches: { run00001: { label: null, started_at: ago(31), stopped_at: null }, stop0001: { label: null, started_at: ago(5), stopped_at: ago(1) } },
+      alarms: { far00001: { label: null, fires_at: ahead(40), cancelled_at: null }, due00001: { label: null, fires_at: ago(2), cancelled_at: null } },
+    }));
+    const s = await loadState();
+    pruneFinished(s, Date.now() + 365 * DAY);
+    expect(Object.keys(s.timers)).toEqual(["run00001"]); // the record settled 80 days ago is older than any clock reading
+    expect(Object.keys(s.stopwatches).sort()).toEqual(["run00001", "stop0001"]);
+    expect(Object.keys(s.alarms).sort()).toEqual(["due00001", "far00001"]);
   });
 });
 
@@ -82,6 +151,19 @@ describe("a hard cap on the number of records", () => {
     const r = JSON.parse(await HANDLERS.stopwatch_start({}));
     expect(r.status).toBe("error");
     expect(r.error).toMatch(/TIME_MCP_MAX_RECORDS/);
+    expect(r.error).toMatch(/2 records \(2 live, 0 settled\)/);
+    expect(r.error).toMatch(/Nothing was removed/);
     expect(readFileSync(file(), "utf8")).toBe(before);
+  });
+
+  it("the cap never removes a record: a state of only live records keeps all of them", async () => {
+    process.env.TIME_MCP_MAX_RECORDS = "2";
+    await HANDLERS.timer_start({ duration: "5m", label: "keep1" });
+    await HANDLERS.stopwatch_start({ label: "keep2" });
+    for (let i = 0; i < 3; i++) await HANDLERS.alarm_set({ when: "in 5m" });
+    const d = onDisk();
+    expect(Object.keys(d.timers)).toHaveLength(1);
+    expect(Object.keys(d.stopwatches)).toHaveLength(1);
+    expect(Object.keys(d.alarms)).toHaveLength(0);
   });
 });

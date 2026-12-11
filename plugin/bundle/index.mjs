@@ -40046,18 +40046,27 @@ import { randomBytes as randomBytes2 } from "node:crypto";
 import { renameSync as renameSync2 } from "node:fs";
 
 // src/settings.ts
-var RETENTION = {
-  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
-  TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
-};
-function positive(name) {
-  const { def, max } = RETENTION[name];
-  const n2 = Number(process.env[name]?.trim() || NaN);
-  if (!Number.isFinite(n2) || n2 < 1) return def;
-  return Math.min(max, Math.floor(n2));
+var PLAIN_DECIMAL = /^(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/;
+function readSetting(name, range) {
+  const raw = process.env[name]?.trim();
+  if (!raw) return { value: range.def, invalid: null };
+  const n2 = PLAIN_DECIMAL.test(raw) ? Number(raw) : NaN;
+  if (!(n2 > 0)) return { value: range.def, invalid: raw };
+  const held = Math.min(range.max, Math.max(range.min, n2));
+  return { value: range.whole ? Math.floor(held) : held, invalid: null };
 }
+var RETENTION_DAYS = { def: 30, min: 1, max: 36500, whole: true };
+var MAX_RECORDS = { def: 1e4, min: 1, max: 1e6, whole: true };
 function retentionSettings() {
-  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
+  return {
+    retentionDays: readSetting("TIME_MCP_RETENTION_DAYS", RETENTION_DAYS).value,
+    maxRecords: readSetting("TIME_MCP_MAX_RECORDS", MAX_RECORDS).value
+  };
+}
+
+// src/test-switch.ts
+function testSwitch(name) {
+  return process.env.NODE_ENV === "test" ? process.env[name] : void 0;
 }
 
 // src/store.ts
@@ -40065,6 +40074,7 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -40078,19 +40088,18 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 var SETTINGS = {
   TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
-  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 }
+  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 },
+  TIME_MCP_MAX_STATE_BYTES: { def: 32 * 1024 * 1024, min: 1024, max: 1024 * 1024 * 1024, whole: true }
 };
+var warned = /* @__PURE__ */ new Set();
 function setting(name) {
-  const { def, min, max } = SETTINGS[name];
-  const raw = process.env[name]?.trim();
-  if (!raw) return def;
-  const n2 = Number(raw);
-  if (!Number.isFinite(n2) || n2 <= 0) {
-    process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number of milliseconds; using ${def}
+  const { value, invalid } = readSetting(name, SETTINGS[name]);
+  if (invalid !== null && !warned.has(`${name}=${invalid}`)) {
+    warned.add(`${name}=${invalid}`);
+    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number; using ${value}
 `);
-    return def;
   }
-  return Math.min(max, Math.max(min, n2));
+  return value;
 }
 var KEEP = 4;
 var seen = /* @__PURE__ */ new Map();
@@ -40127,7 +40136,7 @@ function sleepSync(ms) {
 }
 var pausedAt = /* @__PURE__ */ new Set();
 function pausePoint(point) {
-  const spec = process.env.TIME_MCP_TEST_PAUSE;
+  const spec = testSwitch("TIME_MCP_TEST_PAUSE");
   if (!spec) return;
   const colon = spec.indexOf(":");
   const points = spec.slice(0, colon).split("+");
@@ -40160,11 +40169,24 @@ function numbersOf(names, re) {
   }
   return out.sort((a, b) => a - b);
 }
+var FileTooLargeError = class extends Error {
+};
 function readText(path) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return readFileSync(path, "utf8");
+      const fd = openSync(path, "r");
+      try {
+        const size = fstatSync(fd).size;
+        const limit = setting("TIME_MCP_MAX_STATE_BYTES");
+        if (size > limit) {
+          throw new FileTooLargeError(`The state file ${path} is ${size} bytes, more than the limit of ${limit} bytes (TIME_MCP_MAX_STATE_BYTES); nothing was changed. Check the file, or raise the limit`);
+        }
+        return readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
     } catch (err) {
+      if (err instanceof FileTooLargeError) throw err;
       if (code(err) === "ENOENT") return null;
       if (TRANSIENT.has(code(err)) && attempt < RETRY_DELAYS_MS.length) {
         sleepSync(RETRY_DELAYS_MS[attempt]);
@@ -40193,7 +40215,7 @@ function parseDoc(text) {
 function headOf(text, n2) {
   const doc = parseDoc(text);
   const mark = markOf(doc);
-  return doc && mark && mark.n === n2 ? { n: n2, id: mark.id, doc } : null;
+  return doc && mark && mark.n === n2 ? { n: n2, id: mark.id, doc, text } : null;
 }
 function readHead(dir, repair = false) {
   for (let pass = 0; ; pass++) {
@@ -40248,7 +40270,7 @@ function processAlive(pid) {
 }
 function removeQuietly(path) {
   try {
-    unlinkSync(path);
+    io.unlink(path);
   } catch {
   }
 }
@@ -40263,7 +40285,7 @@ function writeNew(path, text, flush = false) {
   }
 }
 var durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
-var io = { writeNew, rename: renameSync };
+var io = { writeNew, rename: renameSync, unlink: unlinkSync };
 var claimPath = (dir, n2) => join(dir, `state.r${n2}.claim`);
 var CLAIM_STALE_MS = 1e4;
 var CLAIM_PID_GRACE_MS = 2e3;
@@ -40314,8 +40336,15 @@ function isCommitted(dir, n2, id, deadline) {
     sleepSync(5);
   }
 }
+function guarded(dir, step) {
+  try {
+    return step();
+  } catch (err) {
+    throw new Error(`Cannot write to the state folder ${dir} (${code(err) || err.message}); nothing was changed`, { cause: err });
+  }
+}
 function commit(dir, base, body, foreignText, deadline) {
-  mkdirSync(dir, { recursive: true });
+  guarded(dir, () => mkdirSync(dir, { recursive: true }));
   let n2 = (base?.n ?? 0) + 1;
   const id = randomBytes(12).toString("hex");
   const textFor = (k) => JSON.stringify({ ...body, revision: { n: k, id, parent: base?.id ?? "", pid: process.pid } }, null, 2);
@@ -40324,16 +40353,18 @@ function commit(dir, base, body, foreignText, deadline) {
   let taken = false;
   let claimed = null;
   try {
-    writeNew(tmp, "");
+    guarded(dir, () => writeNew(tmp, ""));
     pausePoint("temp");
-    const m = claimByRename(dir, n2);
+    if (performance.now() > deadline) return false;
+    const m = guarded(dir, () => claimByRename(dir, n2));
     if (m === null) return false;
     claimed = m;
     n2 = m;
     const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     try {
-      writeNew(copy, textFor(n2), durable());
+      guarded(dir, () => writeNew(copy, textFor(n2), durable()));
       pausePoint("claimed");
+      if (performance.now() > deadline) return false;
       try {
         renameRetry(copy, revPath(dir, n2));
         taken = true;
@@ -40444,10 +40475,10 @@ function collect(dir) {
       const mark = markOf(parseDoc(text));
       if (mark && existsSync(tmpPath(dir, mark.pid, mark.id)) && !stalled(dir, mark, r, top)) {
         if (processAlive(mark.pid)) break;
-        unlinkSync(tmpPath(dir, mark.pid, mark.id));
+        io.unlink(tmpPath(dir, mark.pid, mark.id));
       }
       pausePoint("removal");
-      unlinkSync(revPath(dir, r));
+      io.unlink(revPath(dir, r));
     }
     const names = readdirSync(dir);
     for (const c of numbersOf(names, CLAIM_RE)) if (c < lowest) removeQuietly(claimPath(dir, c));
@@ -40499,12 +40530,22 @@ var SCHEMAS = {
   stopwatches: StopwatchRecordSchema,
   alarms: AlarmRecordSchema
 };
+var validated = /* @__PURE__ */ new Map();
+var VALIDATED_MAX = 5e4;
 function parseRecords(raw, kind, live, kept) {
   if (!isPlainObject3(raw)) return;
   for (const [id, val] of Object.entries(raw)) {
+    const key = isValidId(id) ? `${kind}:${JSON.stringify(val)}` : "";
+    const known = key ? validated.get(key) : void 0;
+    if (known !== void 0) {
+      live[id] = { ...known };
+      continue;
+    }
     const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
     if (result?.success) {
-      live[id] = result.data;
+      if (validated.size >= VALIDATED_MAX) validated.clear();
+      validated.set(key, result.data);
+      live[id] = { ...result.data };
       continue;
     }
     kept[id] = val;
@@ -40541,7 +40582,7 @@ function readCurrent(recoverCorrupt) {
   const dir = stateDir();
   const head = readHead(dir, recoverCorrupt);
   const raw = readText(stateFile());
-  const foreign = raw !== null && !(head && markOf(parseLoose(raw)));
+  const foreign = raw !== null && !(head && (raw === head.text || markOf(parseLoose(raw))));
   const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
   const format = head?.doc.format;
   if (typeof format === "number" && format > FORMAT) {
@@ -40618,29 +40659,45 @@ function fromDoc(p) {
   unparsedOf.set(out, kept);
   return out;
 }
-function finishedAt(kind, r) {
-  const str = (v) => typeof v === "string" ? v : null;
-  if (kind === "stopwatches") return str(r.stopped_at);
-  return str(r.cancelled_at) ?? str(kind === "timers" ? r.expires_at : r.fires_at);
+var millisOf = (v) => typeof v === "string" ? [DateTime.fromISO(v).toMillis()] : [];
+function settledAt(kind, r, now3) {
+  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at).filter((ms) => ms <= now3)];
+  return stamps.length > 0 ? Math.max(...stamps) : null;
+}
+function newestWritten(state) {
+  let newest = -Infinity;
+  for (const kind of KINDS) {
+    for (const r of Object.values(state[kind])) {
+      for (const field of ["started_at", "cancelled_at", "stopped_at", "notified_at"]) {
+        for (const ms of millisOf(r[field])) if (ms > newest) newest = ms;
+      }
+    }
+  }
+  return newest;
 }
 function pruneFinished(state, now3) {
-  const limit = now3 - retentionSettings().retentionDays * 864e5;
+  const period = retentionSettings().retentionDays * 864e5;
+  const old = [];
   for (const kind of KINDS) {
     const map2 = state[kind];
     for (const id of Object.keys(map2)) {
-      const at = finishedAt(kind, map2[id]);
-      if (at !== null && DateTime.fromISO(at).toMillis() < limit) delete map2[id];
+      const at = settledAt(kind, map2[id], now3);
+      if (at !== null && at < now3 - period) old.push([kind, id, at]);
     }
   }
+  if (old.length === 0) return;
+  const limit = Math.min(now3, newestWritten(state)) - period;
+  for (const [kind, id, at] of old) if (at < limit) delete state[kind][id];
 }
 var RecordLimitError = class extends Error {
 };
 function addRecord(state, kind, id, record2) {
-  const { maxRecords } = retentionSettings();
+  const { maxRecords, retentionDays } = retentionSettings();
   const count = KINDS.reduce((n2, k) => n2 + Object.keys(state[k]).length, 0);
   if (count >= maxRecords) {
+    const live = KINDS.reduce((n2, k) => n2 + Object.values(state[k]).filter((r) => settledAt(k, r, Date.now()) === null).length, 0);
     throw new RecordLimitError(
-      `The state file holds ${count} records, the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}); cancel or stop old ones, or wait until finished ones are removed`
+      `The state file holds ${count} records (${live} live, ${count - live} settled), the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}). Nothing was removed. Cancel or stop records you no longer need; a settled record is removed ${retentionDays} days after it settled`
     );
   }
   state[kind][id] = record2;
@@ -40654,8 +40711,8 @@ function toDoc(state) {
   return out;
 }
 var roundsLost = [];
-var TURN_AFTER = Number(process.env.TIME_MCP_TEST_TURN_AFTER) || 3;
-var TURN_LEASE_MS = Number(process.env.TIME_MCP_TEST_TURN_LEASE_MS) || 250;
+var TURN_AFTER = Number(testSwitch("TIME_MCP_TEST_TURN_AFTER")) || 3;
+var TURN_LEASE_MS = Number(testSwitch("TIME_MCP_TEST_TURN_LEASE_MS")) || 250;
 var BusyError = class extends Error {
 };
 async function commitLoop(step, save, timeoutMs) {
@@ -40669,12 +40726,13 @@ async function commitLoop(step, save, timeoutMs) {
       pausePoint("read");
       const result = await step(cur.state);
       if (!save(result)) return result;
+      if (performance.now() >= deadline) throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (the disk is slow or other processes keep changing it); nothing was changed, and the call is safe to repeat`);
       if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) {
-        if (process.env.TIME_MCP_TEST_ROUNDS) roundsLost.push(attempt);
+        if (testSwitch("TIME_MCP_TEST_ROUNDS")) roundsLost.push(attempt);
         return result;
       }
       if (performance.now() >= deadline) {
-        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed, and the call is safe to repeat`);
+        throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (${attempt + 1} attempts: other processes changed it first, or the disk is slow); nothing was changed, and the call is safe to repeat`);
       }
       if (!myTurn2 && attempt + 1 >= TURN_AFTER) myTurn2 = takeTurn(dir);
       await sleep2(Math.random() * Math.min(100, 4 * 2 ** attempt));
@@ -43666,6 +43724,7 @@ var RELATIVE_FROM_NOW_RE = /^\s*(.+?)\s+(?:from\s+now|later)\s*$/i;
 var TODAY_AT_RE = /^\s*today\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
 var TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
 var ISO_RE = /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?([Zz]|[+-]\d{2}:?\d{2})?\s*$/;
+var FILLER_RE = /\b(?:at|on|by|around|the)\b/gi;
 var MAX_DURATION_DAYS = 36500;
 var MAX_DURATION_SECONDS = MAX_DURATION_DAYS * 86400;
 var DurationRangeError = class extends Error {
@@ -43793,9 +43852,20 @@ function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
   const reference = { instant: now3.toJSDate(), timezone: now3.setZone(zone).offset };
   const [result] = parse4(s2, reference, { forwardDate: true });
   if (result) {
+    const unread = `${s2.slice(0, result.index)} ${s2.slice(result.index + result.text.length)}`.replace(FILLER_RE, " ").replace(/[\s,.;:!]+/g, " ").trim();
+    if (unread) throw new Error(`Could not parse alarm time: '${s2}' (text not understood: '${unread}')`);
     const start = result.start;
     if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
-    return wallClock(zone, {
+    if (start.isCertain("weekday") && !start.isCertain("day") && !/\b(?:next|last|past|previous|this)\b/i.test(result.text)) {
+      const today2 = now3.setZone(zone);
+      const weekday = start.get("weekday") || 7;
+      for (let days = (weekday - today2.weekday + 7) % 7; ; days += 7) {
+        const day = today2.plus({ days });
+        const at2 = wallClock(zone, { year: day.year, month: day.month, day: day.day, hour: start.get("hour") ?? 12, minute: start.get("minute") ?? 0, second: start.get("second") ?? 0 });
+        if (at2 > now3) return at2;
+      }
+    }
+    const at = wallClock(zone, {
       year: start.get("year") ?? now3.year,
       month: start.get("month") ?? now3.month,
       day: start.get("day") ?? now3.day,
@@ -43803,6 +43873,12 @@ function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
       minute: start.get("minute") ?? 0,
       second: start.get("second") ?? 0
     });
+    const namesDay = start.isCertain("weekday") || start.isCertain("day") && !/\btonight\b/i.test(result.text);
+    if (!namesDay && at <= now3) {
+      const d = at.plus({ days: 1 });
+      return wallClock(zone, { year: d.year, month: d.month, day: d.day, hour: at.hour, minute: at.minute, second: at.second });
+    }
+    return at;
   }
   throw new Error(`Could not parse alarm time: '${s2}'`);
 }
@@ -43827,8 +43903,30 @@ var UNSAFE_CODES = [
   // word joiner and invisible operators
   [8294, 8297],
   // bidi isolates
-  [65279, 65279]
+  [65279, 65279],
   // zero-width no-break space (byte order mark)
+  [173, 173],
+  // soft hyphen
+  [847, 847],
+  // combining grapheme joiner
+  [4447, 4448],
+  // Hangul fillers
+  [6068, 6069],
+  // Khmer inherent vowels
+  [6155, 6159],
+  // Mongolian free variation selectors and vowel separator
+  [12644, 12644],
+  // Hangul filler
+  [65024, 65038],
+  // variation selectors (FE0F, emoji presentation, stays)
+  [65440, 65440],
+  // halfwidth Hangul filler
+  [65529, 65531],
+  // interlinear annotation controls
+  [917504, 917631],
+  // tag characters: invisible text that a model can read
+  [917760, 917999]
+  // variation selectors supplement
 ];
 var UNSAFE_RE = new RegExp(
   `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,
@@ -44120,19 +44218,24 @@ var HANDLERS = {
   async timer_cancel(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
     let found = false;
+    let changed = false;
     let view = null;
     await withState(async (s2) => {
       found = false;
+      changed = false;
       view = null;
       const r = getRecord(s2.timers, timer_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
       if (!nowStr) throw new Error("DateTime.utc().toISO() returned null");
-      if (!r.cancelled_at) r.cancelled_at = nowStr;
+      if (!r.cancelled_at) {
+        r.cancelled_at = nowStr;
+        changed = true;
+      }
       found = true;
       view = timerView(timer_id, r, now3);
-    });
+    }, { saveIf: () => changed });
     if (!found) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
     return JSON.stringify({ status: "ok", timer: view });
   },
@@ -44167,19 +44270,24 @@ var HANDLERS = {
   async stopwatch_stop(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     let found = false;
+    let changed = false;
     let view = null;
     await withState(async (s2) => {
       found = false;
+      changed = false;
       view = null;
       const r = getRecord(s2.stopwatches, stopwatch_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
       if (!nowStr) throw new Error("DateTime.utc().toISO() returned null");
-      if (!r.stopped_at) r.stopped_at = nowStr;
+      if (!r.stopped_at) {
+        r.stopped_at = nowStr;
+        changed = true;
+      }
       found = true;
       view = stopwatchView(stopwatch_id, r, now3);
-    });
+    }, { saveIf: () => changed });
     if (!found) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
     return JSON.stringify({ status: "ok", stopwatch: view });
   },
@@ -44237,19 +44345,24 @@ var HANDLERS = {
   async alarm_cancel(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
     let found = false;
+    let changed = false;
     let view = null;
     await withState(async (s2) => {
       found = false;
+      changed = false;
       view = null;
       const r = getRecord(s2.alarms, alarm_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
       if (!nowStr) throw new Error("DateTime.utc().toISO() returned null");
-      if (!r.cancelled_at) r.cancelled_at = nowStr;
+      if (!r.cancelled_at) {
+        r.cancelled_at = nowStr;
+        changed = true;
+      }
       found = true;
       view = alarmView(alarm_id, r, now3);
-    });
+    }, { saveIf: () => changed });
     if (!found) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
     return JSON.stringify({ status: "ok", alarm: view });
   }

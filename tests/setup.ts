@@ -9,4 +9,6 @@ import { join } from "node:path";
 
 const dir = mkdtempSync(join(tmpdir(), "time-mcp-test-"));
 process.env.TIME_MCP_STATE_DIR = dir;
+// The child processes of the multi-process tests inherit this: the TIME_MCP_TEST_* switches need it.
+process.env.NODE_ENV = "test";
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

@@ -28,7 +28,7 @@ describe("collectNotifications", () => {
     s.timers.a1 = { label: "deploy", started_at: "2026-05-22T11:00:00Z", expires_at: "2026-05-22T11:58:00Z", cancelled_at: null };
     const { lines, state } = collectNotifications(s, now);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^\u{1F514} Timer 'deploy' \(a1\) expired 2m ago$/u);
+    expect(lines[0]).toMatch(/^\u{1F514} Timer "deploy" \(a1\) expired 2m ago$/u);
     expect(state.timers.a1.notified_at).toBe(now.toISO());
   });
   it("skips already-notified timers", () => {
@@ -53,6 +53,6 @@ describe("collectNotifications", () => {
     s.timers.t2 = { label: "second", started_at: "t", expires_at: "2026-05-22T11:30:00Z", cancelled_at: null };
     s.alarms.a1 = { label: "third", fires_at: "2026-05-22T11:50:00Z", cancelled_at: null };
     const { lines } = collectNotifications(s, now);
-    expect(lines.map((l) => l.match(/'(\w+)'/)?.[1])).toEqual(["first", "second", "third"]);
+    expect(lines.map((l) => l.match(/"(\w+)"/)?.[1])).toEqual(["first", "second", "third"]);
   });
 });
