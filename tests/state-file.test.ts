@@ -84,6 +84,17 @@ describe("D6: no leftover files, and read-only tools write nothing", () => {
     expect(backup).toBeDefined();
     expect(readFileSync(join(tmp, backup as string), "utf8")).toBe("{not valid json");
   });
+
+  for (const text of ["[]", "null", "42", '"x"', '{"timers":"x"}', '{"alarms":[1,2]}']) {
+    it(`valid JSON of the wrong shape (${text}) is backed up like a corrupt file`, async () => {
+      writeFileSync(stateFile(), text);
+      const r = JSON.parse(await HANDLERS.timer_start({ duration: "5m" }));
+      expect(r.status).toBe("ok");
+      const backup = readdirSync(tmp).find((f) => f.startsWith("state.json.corrupted."));
+      expect(backup).toBeDefined();
+      expect(readFileSync(join(tmp, backup as string), "utf8")).toBe(text);
+    });
+  }
 });
 
 describe("D4: a malformed record survives a save", () => {

@@ -86,7 +86,7 @@ parsing.
   other read error fails the tool call and writes nothing. A record that fails
   validation (for example a timestamp that is not ISO 8601) is not shown, is
   named on stderr, and stays unchanged in the file. A state file that is not
-  valid JSON is shown as empty; the next change moves it to
+  valid JSON (or is JSON of the wrong shape) is shown as empty; the next change moves it to
   `state.json.corrupted.<timestamp>`. Read-only tools never write or rename.
 - **Ids and labels.** Record ids must match `[A-Za-z0-9_-]{1,64}` and are read
   with an own-key test from maps that have no prototype. Labels are at most 200

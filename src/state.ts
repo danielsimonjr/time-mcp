@@ -84,8 +84,8 @@ const SCHEMAS: Record<Kind, z.ZodType<unknown>> = {
 };
 
 function parseRecords(raw: unknown, kind: Kind, live: Record<string, unknown>, kept: Record<string, unknown>): void {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
-  for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
+  if (!isPlainObject(raw)) return;
+  for (const [id, val] of Object.entries(raw)) {
     const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
     if (result?.success) {
       live[id] = result.data;
@@ -143,11 +143,23 @@ async function readRaw(path: string): Promise<string | null> {
   }
 }
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** A message when the parsed file is not an object whose record fields are objects; otherwise null. */
+function wrongShape(parsed: unknown): string | null {
+  if (!isPlainObject(parsed)) return "the top level is not an object";
+  for (const kind of KINDS) {
+    if (Object.hasOwn(parsed, kind) && !isPlainObject(parsed[kind])) return `'${kind}' is not an object`;
+  }
+  return null;
+}
+
 /**
  * Load the state. This function writes nothing. A missing file gives an empty
  * state; any other read error throws. A file that is not valid JSON gives an
- * empty state with a warning; with recoverCorrupt (mutating callers only) the
- * file is first moved to a .corrupted.<time> backup.
+ * empty state with a warning, and so does valid JSON of the wrong shape. With
+ * recoverCorrupt (mutating callers only), the file is first moved to a
+ * .corrupted.<time> backup.
  */
 export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promise<State> {
   const path = stateFile();
@@ -158,6 +170,9 @@ export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promis
   try {
     // A byte order mark (written by some editors) is not part of the JSON text.
     parsed = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+    // Valid JSON of the wrong shape is handled as a corrupt file: a save would lose it.
+    const shapeError = wrongShape(parsed);
+    if (shapeError) throw new Error(shapeError);
   } catch (err) {
     const why = (err as Error).message;
     if (!opts.recoverCorrupt) {
@@ -170,8 +185,8 @@ export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promis
     return out;
   }
   const kept: Unparsed = { records: { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() }, extra: emptyMap() };
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const p = parsed as Record<string, unknown>;
+  if (isPlainObject(parsed)) {
+    const p = parsed;
     for (const kind of KINDS) {
       parseRecords(Object.hasOwn(p, kind) ? p[kind] : undefined, kind, out[kind], kept.records[kind]);
     }

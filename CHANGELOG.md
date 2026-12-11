@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No lost updates between processes.** A lock file (`state.json.lock`, with owner pid, token and time) now covers each load, change and save step of the server and of the notify hook. A lock whose process is gone, or whose time differs from the clock by more than `TIME_MCP_LOCK_STALE_MS` (default 30000), is stale. A stale lock is removed only under a guard file (`state.json.lock.guard`), after a second check. A caller waits at most `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000) and then fails with an error that names the holder pid. A holder that lost its lock saves nothing. Bad values of the two settings give the defaults.
 - **`in 2 hours` is counted from the current instant.** Durations in words gave a result one hour off for some pairs of process zone and alarm zone.
 - **A state file with a byte order mark is read.** A mutating tool moved it aside as corrupt before.
+- **Valid JSON of the wrong shape is backed up like a corrupt file.** A save replaced a file such as `[]` or `{"timers":"x"}` with no backup.
 - **Unknown top-level keys in the state file are kept** on save (they were dropped).
 - **Malformed records are kept.** A record that fails validation is not shown, is named on stderr, and is written back unchanged on the next save.
 - **Timestamps are validated on load.** A record with a timestamp that is not ISO 8601 is handled as a malformed record. The hook no longer prints `NaNd ago`.

@@ -25578,7 +25578,7 @@ var SCHEMAS = {
   alarms: AlarmRecordSchema
 };
 function parseRecords(raw, kind, live, kept) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  if (!isPlainObject2(raw)) return;
   for (const [id, val] of Object.entries(raw)) {
     const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
     if (result?.success) {
@@ -25622,6 +25622,14 @@ async function readRaw(path) {
     }
   }
 }
+var isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+function wrongShape(parsed) {
+  if (!isPlainObject2(parsed)) return "the top level is not an object";
+  for (const kind of KINDS) {
+    if (Object.hasOwn(parsed, kind) && !isPlainObject2(parsed[kind])) return `'${kind}' is not an object`;
+  }
+  return null;
+}
 async function loadState(opts = {}) {
   const path = stateFile();
   const raw = await readRaw(path);
@@ -25630,6 +25638,8 @@ async function loadState(opts = {}) {
   let parsed;
   try {
     parsed = JSON.parse(raw.charCodeAt(0) === 65279 ? raw.slice(1) : raw);
+    const shapeError = wrongShape(parsed);
+    if (shapeError) throw new Error(shapeError);
   } catch (err) {
     const why = err.message;
     if (!opts.recoverCorrupt) {
@@ -25644,7 +25654,7 @@ async function loadState(opts = {}) {
     return out;
   }
   const kept = { records: { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() }, extra: emptyMap() };
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+  if (isPlainObject2(parsed)) {
     const p = parsed;
     for (const kind of KINDS) {
       parseRecords(Object.hasOwn(p, kind) ? p[kind] : void 0, kind, out[kind], kept.records[kind]);
