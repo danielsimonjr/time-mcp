@@ -1175,14 +1175,14 @@ function parseDigits(str) {
   if (isNaN(value)) {
     value = "";
     for (let i = 0; i < str.length; i++) {
-      const code = str.charCodeAt(i);
+      const code2 = str.charCodeAt(i);
       if (str[i].search(numberingSystems.hanidec) !== -1) {
         value += hanidecChars.indexOf(str[i]);
       } else {
         for (const key in numberingSystemsUTF16) {
           const [min, max] = numberingSystemsUTF16[key];
-          if (code >= min && code <= max) {
-            value += code - min;
+          if (code2 >= min && code2 <= max) {
+            value += code2 - min;
           }
         }
       }
@@ -6517,10 +6517,7 @@ function friendlyDateTime(dateTimeish) {
 
 // src/state.ts
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomBytes as randomBytes2 } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync as readFileSync2, renameSync, statSync as statSync2, unlinkSync as unlinkSync2, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { renameSync as renameSync2 } from "node:fs";
 
 // node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -10013,7 +10010,7 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
     }
     return propValues;
   });
-  const isObject2 = isObject;
+  const isObject3 = isObject;
   const catchall = def.catchall;
   let value;
   const memo2 = globalConfig.memoizer;
@@ -10021,7 +10018,7 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
   inst._zod.parse = (payload, ctx) => {
     value ?? (value = _normalized.value);
     const input2 = payload.value;
-    if (!isObject2(input2)) {
+    if (!isObject3(input2)) {
       payload.issues.push({
         expected: "object",
         code: "invalid_type",
@@ -10140,7 +10137,7 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     return doc.compile();
   };
   let fastpass;
-  const isObject2 = isObject;
+  const isObject3 = isObject;
   const jit = !globalConfig.jitless;
   const allowsEval2 = allowsEval;
   const fastEnabled = jit && allowsEval2.value;
@@ -10149,7 +10146,7 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
   inst._zod.parse = (payload, ctx) => {
     value ?? (value = _normalized.value);
     const input2 = payload.value;
-    if (!isObject2(input2)) {
+    if (!isObject3(input2)) {
       payload.issues.push({
         expected: "object",
         code: "invalid_type",
@@ -10448,7 +10445,7 @@ function handleIntersectionResults(result, left, right) {
   const unrecKeys = /* @__PURE__ */ new Map();
   let unrecIssue;
   const keyIssues = /* @__PURE__ */ new Map();
-  const collect = (iss, side) => {
+  const collect2 = (iss, side) => {
     let keys;
     if (iss.code === "unrecognized_keys" && !iss.path?.length) {
       unrecIssue ?? (unrecIssue = iss);
@@ -10469,11 +10466,11 @@ function handleIntersectionResults(result, left, right) {
     return true;
   };
   for (const iss of left.issues) {
-    if (!collect(iss, "l"))
+    if (!collect2(iss, "l"))
       result.issues.push(iss);
   }
   for (const iss of right.issues) {
-    if (!collect(iss, "r"))
+    if (!collect2(iss, "r"))
       result.issues.push(iss);
   }
   const bothKeys = [...unrecKeys].filter(([, f]) => f.l && f.r).map(([k]) => k);
@@ -19124,12 +19121,12 @@ function compileFn(schema, options) {
   doc.write(outputAccessor === null ? `return true;` : `return ${outputAccessor};`);
   const constantNames = ["INVALID", ...ctx.constants.keys()];
   const constantValues = [INVALID2, ...ctx.constants.values()];
-  const code = doc.content.join("\n");
+  const code2 = doc.content.join("\n");
   const fullCode = options?.debug ? constantNames.length > 0 ? `// Constants: ${constantNames.join(", ")}
-${code}` : code : "";
+${code2}` : code2 : "";
   const F = Function;
   const factoryCode = `return (input) => {
-${code}
+${code2}
 }`;
   let fn;
   try {
@@ -25388,19 +25385,27 @@ function date4(params) {
   return _coercedDate(ZodDate, params);
 }
 
-// src/lock.ts
+// src/store.ts
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeSync
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 var SETTINGS = {
   TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
-  TIME_MCP_LOCK_STALE_MS: { def: 3e4, min: 1e3, max: 36e5 }
+  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 }
 };
-var POLL_MIN_MS = 5;
-var POLL_MAX_MS = 25;
-var UNLINK_RETRIES = 10;
-var UNLINK_BACKOFF_MS = 10;
-var PERMISSION_GRACE_MS = 250;
 function setting(name) {
   const { def, min, max } = SETTINGS[name];
   const raw = process.env[name]?.trim();
@@ -25413,130 +25418,233 @@ function setting(name) {
   }
   return Math.min(max, Math.max(min, n2));
 }
-function lockSettings() {
-  return { timeoutMs: setting("TIME_MCP_LOCK_TIMEOUT_MS"), staleMs: setting("TIME_MCP_LOCK_STALE_MS") };
+var KEEP = 4;
+var RETRY_DELAYS_MS = [2, 5, 10, 20, 40, 80, 150, 300, 700];
+var TRANSIENT = /* @__PURE__ */ new Set(["EBUSY", "EPERM", "EACCES"]);
+var REV_RE = /^state\.r(\d{1,15})\.json$/;
+var TMP_RE = /^state\.t(\d+)-([0-9a-f]{24})\.json$/;
+function stateDir() {
+  const fromEnv = process.env.TIME_MCP_STATE_DIR?.trim();
+  return fromEnv ? fromEnv : join(homedir(), ".time-mcp");
 }
-function readInfo(path) {
+var mirrorPath = (dir) => join(dir, "state.json");
+var revPath = (dir, n2) => join(dir, `state.r${n2}.json`);
+var tmpPath = (dir, pid, id) => join(dir, `state.t${pid}-${id}.json`);
+var code = (err) => err.code ?? "";
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+function pausePoint(point) {
+  const spec = process.env.TIME_MCP_TEST_PAUSE;
+  if (!spec || !spec.startsWith(`${point}:`)) return;
+  const file2 = spec.slice(point.length + 1);
+  const fd = openSync(`${file2}.at`, "w");
+  closeSync(fd);
+  while (!existsSync(`${file2}.go`)) sleepSync(5);
+}
+function listRevs(dir) {
+  let names;
   try {
-    const v = JSON.parse(readFileSync(path, "utf8"));
-    if (typeof v.pid === "number" && typeof v.token === "string" && typeof v.at === "number") return v;
+    names = readdirSync(dir);
   } catch (err) {
-    if (err.code === "ENOENT") return null;
+    if (code(err) === "ENOENT") return [];
+    throw err;
   }
+  const out = [];
+  for (const name of names) {
+    const m = REV_RE.exec(name);
+    if (m) out.push(Number(m[1]));
+  }
+  return out.sort((a, b) => a - b);
+}
+function readText(path) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (err) {
+      if (code(err) === "ENOENT") return null;
+      if (TRANSIENT.has(code(err)) && attempt < RETRY_DELAYS_MS.length) {
+        sleepSync(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      throw new Error(`Cannot read the state file ${path} (${code(err) || err.message}); nothing was changed`, { cause: err });
+    }
+  }
+}
+var isObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+function markOf(doc) {
+  const m = isObject2(doc) ? doc.revision : void 0;
+  if (!isObject2(m)) return null;
+  const { n: n2, id, parent, pid } = m;
+  if (typeof n2 !== "number" || typeof id !== "string" || typeof parent !== "string" || typeof pid !== "number") return null;
+  return { n: n2, id, parent, pid };
+}
+function parseDoc(text) {
   try {
-    return { pid: 0, token: "", at: statSync(path).mtimeMs };
+    const v = JSON.parse(text);
+    return isObject2(v) ? v : null;
   } catch {
     return null;
   }
 }
-function isStale(held, staleMs) {
-  if (Math.abs(Date.now() - held.at) > staleMs) return true;
-  return held.pid > 0 && !processAlive(held.pid);
+function readHead(dir) {
+  for (let pass = 0; ; pass++) {
+    const revs = listRevs(dir);
+    let gone = false;
+    for (let i = revs.length - 1; i >= 0; i--) {
+      const text = readText(revPath(dir, revs[i]));
+      if (text === null) {
+        gone = true;
+        break;
+      }
+      const doc = parseDoc(text);
+      const mark = markOf(doc);
+      if (doc && mark && mark.n === revs[i]) return { n: mark.n, id: mark.id, doc };
+    }
+    if (!gone) return null;
+    if (pass > 100) throw new Error(`The revisions in ${dir} change too fast to read; nothing was changed`);
+  }
 }
 function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return err.code === "EPERM";
+    return code(err) === "EPERM";
   }
 }
-var BUSY_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
-function tryCreate(path, content) {
-  let fd;
+function removeQuietly(path) {
   try {
-    fd = openSync(path, "wx");
-  } catch (err) {
-    if (BUSY_CODES.has(err.code ?? "")) return false;
-    throw new Error(`Cannot create the lock file ${path} (${err.code ?? err.message}); nothing was changed`, { cause: err });
+    unlinkSync(path);
+  } catch {
   }
+}
+function writeNew(path, text) {
+  const fd = openSync(path, "wx");
   try {
-    writeSync(fd, content);
+    writeSync(fd, text);
+    fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
-  return true;
 }
-var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-var pause = () => sleep(POLL_MIN_MS + Math.random() * (POLL_MAX_MS - POLL_MIN_MS));
-async function removeFile(path) {
+var NO_LINK = /* @__PURE__ */ new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
+function claim2(tmp, name, text) {
+  if (!process.env.TIME_MCP_TEST_NO_LINK) {
+    try {
+      linkSync(tmp, name);
+      return true;
+    } catch (err) {
+      if (code(err) === "EEXIST") return false;
+      if (!NO_LINK.has(code(err))) throw err;
+    }
+  }
+  try {
+    writeNew(name, text);
+    return true;
+  } catch (err) {
+    if (code(err) === "EEXIST") return false;
+    throw err;
+  }
+}
+function isCommitted(dir, n2, id, deadline) {
+  for (; ; ) {
+    if (!listRevs(dir).some((r) => r > n2)) return true;
+    const next = readText(revPath(dir, n2 + 1));
+    if (next === null) return false;
+    const mark = markOf(parseDoc(next));
+    if (mark) return mark.parent === id;
+    if (Date.now() > deadline) throw new Error(`Revision ${n2 + 1} in ${dir} stays unreadable; the result of this change is unknown`);
+    sleepSync(5);
+  }
+}
+function commit(dir, base, body, foreignText, deadline) {
+  mkdirSync(dir, { recursive: true });
+  const n2 = (base?.n ?? 0) + 1;
+  const mark = { n: n2, id: randomBytes(12).toString("hex"), parent: base?.id ?? "", pid: process.pid };
+  const text = JSON.stringify({ ...body, revision: mark }, null, 2);
+  const tmp = tmpPath(dir, process.pid, mark.id);
+  const name = revPath(dir, n2);
+  let mine = false;
+  try {
+    writeNew(tmp, text);
+    pausePoint("temp");
+    if (!claim2(tmp, name, text)) return false;
+    pausePoint("linked");
+    mine = isCommitted(dir, n2, mark.id, deadline);
+    if (!mine) removeQuietly(name);
+    return mine;
+  } finally {
+    if (mine) afterCommit(dir, n2, foreignText);
+    removeQuietly(tmp);
+    if (mine) collect(dir);
+  }
+}
+function renameRetry(from, to) {
   for (let attempt = 0; ; attempt++) {
     try {
-      unlinkSync(path);
+      renameSync(from, to);
       return;
     } catch (err) {
-      const code = err.code ?? "";
-      if (code === "ENOENT") return;
-      if (attempt < UNLINK_RETRIES - 1 && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) {
-        await sleep(UNLINK_BACKOFF_MS * (attempt + 1));
-        continue;
-      }
-      throw err;
+      if (!TRANSIENT.has(code(err)) || attempt >= RETRY_DELAYS_MS.length) throw err;
+      sleepSync(RETRY_DELAYS_MS[attempt]);
     }
   }
 }
-async function underGuard(lockPath, staleMs, deadline, fn) {
-  const guard = `${lockPath}.guard`;
-  for (; ; ) {
-    if (tryCreate(guard, String(process.pid))) break;
-    const info = readInfo(guard);
-    if (info && Math.abs(Date.now() - info.at) > staleMs) {
-      try {
-        unlinkSync(guard);
-        continue;
-      } catch {
-      }
-    }
-    if (Date.now() >= deadline) return void 0;
-    await pause();
-  }
-  try {
-    return { v: await fn() };
-  } finally {
-    await removeFile(guard);
-  }
-}
-async function withFileLock(path, fn) {
-  const { timeoutMs, staleMs } = lockSettings();
-  const mine = { pid: process.pid, token: randomBytes(12).toString("hex"), at: Date.now() };
-  const deadline = Date.now() + timeoutMs;
-  let permissionSince = 0;
-  for (; ; ) {
-    mine.at = Date.now();
-    if (tryCreate(path, JSON.stringify(mine))) break;
-    const held = readInfo(path);
-    if (!held && !existsSync(path)) {
-      permissionSince ||= Date.now();
-      if (Date.now() - permissionSince > PERMISSION_GRACE_MS) {
-        throw new Error(`Cannot create the lock file ${path} in ${dirname(path)} (permission denied); nothing was changed`);
-      }
-    } else {
-      permissionSince = 0;
-    }
-    if (held && isStale(held, staleMs)) {
-      const broke2 = await underGuard(path, staleMs, deadline, async () => {
-        const now2 = readInfo(path);
-        if (now2 && isStale(now2, staleMs)) await removeFile(path);
-      });
-      if (broke2) continue;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `The state file is locked by process ${held?.pid || "unknown"} (lock file ${path}); gave up after ${timeoutMs} ms. Nothing was changed.`
-      );
-    }
-    await pause();
-  }
-  const stillHeld = () => readInfo(path)?.token === mine.token;
-  try {
-    return await fn(stillHeld);
-  } finally {
-    const released = await underGuard(path, staleMs, Date.now() + timeoutMs, async () => {
-      if (stillHeld()) await removeFile(path);
-    });
-    if (!released) process.stderr.write(`time-mcp: could not release the lock file ${path}; it becomes stale after ${staleMs} ms
+function writeMirror(dir, n2, foreignText) {
+  for (let pass = 0; pass < 5; pass++) {
+    const current = readText(mirrorPath(dir));
+    if (current !== null && current !== foreignText && !markOf(parseDoc(current))) {
+      process.stderr.write(`time-mcp: ${mirrorPath(dir)} was changed by another program; the next change merges it
 `);
+      return;
+    }
+    const text = readText(revPath(dir, n2));
+    if (text === null) return;
+    const tmp = join(dir, `state.m${process.pid}-${randomBytes(12).toString("hex")}.json`);
+    try {
+      writeNew(tmp, text);
+      renameRetry(tmp, mirrorPath(dir));
+    } finally {
+      removeQuietly(tmp);
+    }
+    const top = listRevs(dir).at(-1) ?? n2;
+    if (top <= n2) return;
+    n2 = top;
+  }
+}
+function afterCommit(dir, n2, foreignText) {
+  try {
+    pausePoint("committed");
+    writeMirror(dir, n2, foreignText);
+  } catch (err) {
+    process.stderr.write(`time-mcp: the change is saved, but the copy ${mirrorPath(dir)} was not updated (${err.message})
+`);
+  }
+}
+var MTMP_RE = /^state\.m(\d+)-[0-9a-f]{24}\.json$/;
+function collect(dir) {
+  try {
+    const revs = listRevs(dir);
+    const limit = (revs.at(-1) ?? 0) - KEEP;
+    for (const r of revs) {
+      if (r >= limit) break;
+      const text = readText(revPath(dir, r));
+      if (text === null) continue;
+      const mark = markOf(parseDoc(text));
+      if (mark && existsSync(tmpPath(dir, mark.pid, mark.id))) {
+        if (processAlive(mark.pid)) break;
+        unlinkSync(tmpPath(dir, mark.pid, mark.id));
+      }
+      unlinkSync(revPath(dir, r));
+    }
+    for (const name of readdirSync(dir)) {
+      const pid = TMP_RE.exec(name)?.[1] ?? MTMP_RE.exec(name)?.[1];
+      if (pid && !processAlive(Number(pid))) removeQuietly(join(dir, name));
+    }
+  } catch {
   }
 }
 
@@ -25593,35 +25701,10 @@ function parseRecords(raw, kind, live, kept) {
     );
   }
 }
-function stateDir() {
-  const fromEnv = process.env.TIME_MCP_STATE_DIR?.trim();
-  return fromEnv ? fromEnv : join(homedir(), ".time-mcp");
-}
 function stateFile() {
-  return join(stateDir(), "state.json");
+  return mirrorPath(stateDir());
 }
-var RETRIES = 3;
-var BACKOFF_MS = 10;
-var TRANSIENT = /* @__PURE__ */ new Set(["EBUSY", "EPERM", "EACCES"]);
-var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
-async function readRaw(path) {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return readFileSync2(path, "utf8");
-    } catch (err) {
-      const code = err.code ?? "";
-      if (code === "ENOENT") return null;
-      if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
-        await sleep2(BACKOFF_MS * 2 ** attempt);
-        continue;
-      }
-      throw new Error(
-        `Cannot read the state file ${path} (${code || err.message}); nothing was changed`,
-        { cause: err }
-      );
-    }
-  }
-}
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 var isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 function wrongShape(parsed) {
   if (!isPlainObject2(parsed)) return "the top level is not an object";
@@ -25631,10 +25714,48 @@ function wrongShape(parsed) {
   return null;
 }
 async function loadState(opts = {}) {
+  return readCurrent(opts.recoverCorrupt ?? false).state;
+}
+function readCurrent(recoverCorrupt) {
+  const dir = stateDir();
+  const head = readHead(dir);
+  const raw = readText(stateFile());
+  const foreign = raw !== null && !(head && markOf(parseLoose(raw)));
+  const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
+  const state = head ? fromDoc(head.doc) : foreignState ?? defaultState();
+  if (head && foreignState) {
+    process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
+    mergeInto(state, foreignState);
+  }
+  return { state, base: head && { n: head.n, id: head.id }, foreignText: foreign ? raw : null };
+}
+function parseLoose(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+function mergeInto(into, from) {
+  for (const kind of KINDS) {
+    const target = into[kind];
+    for (const [id, rec] of Object.entries(from[kind])) {
+      const have = target[id];
+      if (!have) {
+        target[id] = rec;
+        continue;
+      }
+      for (const [k, v] of Object.entries(rec)) if (have[k] == null && v != null) have[k] = v;
+    }
+    const keptFrom = unparsedOf.get(from)?.records[kind];
+    const keptInto = unparsedOf.get(into)?.records[kind];
+    if (keptFrom && keptInto) {
+      for (const [id, v] of Object.entries(keptFrom)) if (!Object.hasOwn(keptInto, id)) keptInto[id] = v;
+    }
+  }
+}
+function parseFile(raw, recoverCorrupt) {
   const path = stateFile();
-  const raw = await readRaw(path);
-  const out = defaultState();
-  if (raw === null) return out;
   let parsed;
   try {
     parsed = JSON.parse(raw.charCodeAt(0) === 65279 ? raw.slice(1) : raw);
@@ -25642,67 +25763,30 @@ async function loadState(opts = {}) {
     if (shapeError) throw new Error(shapeError);
   } catch (err) {
     const why = err.message;
-    if (!opts.recoverCorrupt) {
+    if (!recoverCorrupt) {
       process.stderr.write(`time-mcp: state.json failed to parse; showing an empty state (${why})
 `);
-      return out;
+      return null;
     }
     const backup = `${path}.corrupted.${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
-    renameSync(path, backup);
+    renameSync2(path, backup);
     process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})
 `);
-    return out;
+    return null;
   }
+  return fromDoc(parsed);
+}
+function fromDoc(p) {
+  const out = defaultState();
   const kept = { records: { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() }, extra: emptyMap() };
-  if (isPlainObject2(parsed)) {
-    const p = parsed;
-    for (const kind of KINDS) {
-      parseRecords(Object.hasOwn(p, kind) ? p[kind] : void 0, kind, out[kind], kept.records[kind]);
-    }
-    for (const [key, val] of Object.entries(p)) {
-      if (!KINDS.includes(key)) kept.extra[key] = val;
-    }
+  for (const kind of KINDS) {
+    parseRecords(Object.hasOwn(p, kind) ? p[kind] : void 0, kind, out[kind], kept.records[kind]);
+  }
+  for (const [key, val] of Object.entries(p)) {
+    if (!KINDS.includes(key) && key !== "revision") kept.extra[key] = val;
   }
   unparsedOf.set(out, kept);
   return out;
-}
-async function saveState(state, stillHeld) {
-  const dir = stateDir();
-  mkdirSync(dir, { recursive: true });
-  const kept = unparsedOf.get(state);
-  const out = Object.assign(emptyMap(), kept?.extra);
-  for (const kind of KINDS) {
-    out[kind] = Object.assign(emptyMap(), kept?.records[kind], state[kind]);
-  }
-  const tmp = join(dir, `.state-${randomBytes2(12).toString("hex")}.tmp`);
-  const target = stateFile();
-  try {
-    writeFileSync(tmp, JSON.stringify(out, null, 2), { encoding: "utf8", flag: "wx" });
-    for (let attempt = 0; ; attempt++) {
-      if (stillHeld && !stillHeld()) {
-        throw new Error("The state file lock was lost to another process (the lease ran out); nothing was saved");
-      }
-      try {
-        renameSync(tmp, target);
-        return;
-      } catch (err) {
-        const code = err.code ?? "";
-        if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
-          await sleep2(BACKOFF_MS * 2 ** attempt);
-          continue;
-        }
-        throw err;
-      }
-    }
-  } catch (err) {
-    process.stderr.write(`time-mcp: save_state failed: ${err.message}
-`);
-    try {
-      unlinkSync2(tmp);
-    } catch {
-    }
-    throw err;
-  }
 }
 var RETENTION = {
   TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
@@ -25732,35 +25816,45 @@ function pruneFinished(state, now2) {
     }
   }
 }
-var TMP_RE = /^\.state-[0-9a-f]{24}\.tmp$/;
-function sweepTempFiles(dir) {
-  const limit = Date.now() - lockSettings().staleMs;
-  for (const name of readdirSync(dir)) {
-    if (!TMP_RE.test(name)) continue;
-    const path = join(dir, name);
-    try {
-      if (statSync2(path).mtimeMs < limit) unlinkSync2(path);
-    } catch {
+function toDoc(state) {
+  const kept = unparsedOf.get(state);
+  const out = Object.assign(emptyMap(), kept?.extra);
+  for (const kind of KINDS) {
+    out[kind] = Object.assign(emptyMap(), kept?.records[kind], state[kind]);
+  }
+  return out;
+}
+var BusyError = class extends Error {
+};
+async function commitLoop(step, save, timeoutMs) {
+  const dir = stateDir();
+  const deadline = Date.now() + timeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    const cur = readCurrent(true);
+    pausePoint("read");
+    const result = await step(cur.state);
+    if (!save(result)) return result;
+    if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
+    if (Date.now() >= deadline) {
+      throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
     }
+    await sleep(Math.random() * Math.min(50, 2 ** attempt));
   }
 }
 var queue = Promise.resolve();
 var inStep = new AsyncLocalStorage();
 async function withState(fn, opts = {}) {
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
-  const next = queue.then(async () => {
-    mkdirSync(stateDir(), { recursive: true });
-    return withFileLock(`${stateFile()}.lock`, async (stillHeld) => {
-      const s2 = await loadState({ recoverCorrupt: true });
-      pruneFinished(s2, Date.now());
-      const result = await inStep.run(true, () => fn(s2));
-      if (!opts.saveIf || opts.saveIf(result)) {
-        sweepTempFiles(stateDir());
-        await saveState(s2, stillHeld);
-      }
-      return result;
-    });
-  });
+  const next = queue.then(
+    () => commitLoop(
+      (s2) => {
+        pruneFinished(s2, Date.now());
+        return inStep.run(true, () => fn(s2));
+      },
+      (result) => !opts.saveIf || opts.saveIf(result),
+      opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS")
+    )
+  );
   queue = next.catch(() => void 0);
   return next;
 }
@@ -25893,7 +25987,7 @@ function isEntryPoint(argv1, moduleUrl) {
   }
 }
 if (isEntryPoint(process.argv[1], import.meta.url)) {
-  main().then((code) => process.exit(code)).catch(() => process.exit(0));
+  main().then((code2) => process.exit(code2)).catch(() => process.exit(0));
 }
 export {
   collectNotifications,

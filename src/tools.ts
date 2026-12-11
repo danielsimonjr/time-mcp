@@ -305,6 +305,8 @@ export const HANDLERS: Record<string, ToolHandler> = {
     let found = false;
     let view: ReturnType<typeof timerView> | null = null;
     await withState(async (s) => {
+      found = false; // each attempt starts again: an earlier attempt that lost the race left no result
+      view = null;
       const r = getRecord(s.timers, timer_id);
       if (!r) return;
       const now = DateTime.utc();
@@ -346,6 +348,8 @@ export const HANDLERS: Record<string, ToolHandler> = {
     let found = false;
     let view: ReturnType<typeof stopwatchView> | null = null;
     await withState(async (s) => {
+      found = false; // each attempt starts again: an earlier attempt that lost the race left no result
+      view = null;
       const r = getRecord(s.stopwatches, stopwatch_id);
       if (!r) return;
       const now = DateTime.utc();
@@ -410,6 +414,8 @@ export const HANDLERS: Record<string, ToolHandler> = {
     let found = false;
     let view: ReturnType<typeof alarmView> | null = null;
     await withState(async (s) => {
+      found = false; // each attempt starts again: an earlier attempt that lost the race left no result
+      view = null;
       const r = getRecord(s.alarms, alarm_id);
       if (!r) return;
       const now = DateTime.utc();

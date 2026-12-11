@@ -1,11 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { renameSync } from "node:fs";
 import { DateTime } from "luxon";
 import { z } from "zod";
-import { lockSettings, withFileLock, type StillHeld } from "./lock.js";
+import { commit, markOf, mirrorPath, pausePoint, readHead, readText, setting, stateDir } from "./store.js";
 
 // ---------------------------------------------------------------------------
 // Zod schemas for record validation
@@ -99,14 +97,11 @@ function parseRecords(raw: unknown, kind: Kind, live: Record<string, unknown>, k
   }
 }
 
-/** The state folder. A blank TIME_MCP_STATE_DIR counts as absent. */
-export function stateDir(): string {
-  const fromEnv = process.env.TIME_MCP_STATE_DIR?.trim();
-  return fromEnv ? fromEnv : join(homedir(), ".time-mcp");
-}
+export { stateDir };
 
+/** The copy of the current revision that older versions read (see store.ts). */
 export function stateFile(): string {
-  return join(stateDir(), "state.json");
+  return mirrorPath(stateDir());
 }
 
 /** An 8-character base64url id. All-digit ids are skipped: they would sort before other keys. */
@@ -117,31 +112,7 @@ export function makeId(): string {
   }
 }
 
-const RETRIES = 3;
-const BACKOFF_MS = 10;
-const TRANSIENT = new Set(["EBUSY", "EPERM", "EACCES"]);
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Raw file text, or null when the file does not exist. Any other error throws. */
-async function readRaw(path: string): Promise<string | null> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return readFileSync(path, "utf8");
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code ?? "";
-      if (code === "ENOENT") return null;
-      if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
-        await sleep(BACKOFF_MS * 2 ** attempt);
-        continue;
-      }
-      throw new Error(
-        `Cannot read the state file ${path} (${code || (err as Error).message}); nothing was changed`,
-        { cause: err },
-      );
-    }
-  }
-}
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -162,10 +133,56 @@ function wrongShape(parsed: unknown): string | null {
  * .corrupted.<time> backup.
  */
 export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promise<State> {
+  return readCurrent(opts.recoverCorrupt ?? false).state;
+}
+
+interface Current { state: State; base: { n: number; id: string } | null; foreignText: string | null }
+
+/**
+ * The current state: the highest revision, with a state.json that another
+ * program wrote (no revision mark) merged in. Without revisions, state.json is
+ * the whole state (a file from an older version, or none).
+ */
+function readCurrent(recoverCorrupt: boolean): Current {
+  const dir = stateDir();
+  const head = readHead(dir);
+  const raw = readText(stateFile());
+  const foreign = raw !== null && !(head && markOf(parseLoose(raw)));
+  const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
+  const state = head ? fromDoc(head.doc) : (foreignState ?? defaultState());
+  if (head && foreignState) {
+    process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
+    mergeInto(state, foreignState);
+  }
+  return { state, base: head && { n: head.n, id: head.id }, foreignText: foreign ? raw : null };
+}
+
+function parseLoose(raw: string): unknown {
+  try { return JSON.parse(raw); } catch { return null; }
+}
+
+/**
+ * Merge records of `from` into `into`. A record only gains values (a cancel,
+ * stop or notification time is set once and never cleared), so a field that is
+ * set in either copy is set in the result, and no change of either is lost.
+ */
+function mergeInto(into: State, from: State): void {
+  for (const kind of KINDS) {
+    const target = into[kind] as Record<string, Record<string, unknown>>;
+    for (const [id, rec] of Object.entries(from[kind] as Record<string, Record<string, unknown>>)) {
+      const have = target[id];
+      if (!have) { target[id] = rec; continue; }
+      for (const [k, v] of Object.entries(rec)) if (have[k] == null && v != null) have[k] = v;
+    }
+    const keptFrom = unparsedOf.get(from)?.records[kind];
+    const keptInto = unparsedOf.get(into)?.records[kind];
+    if (keptFrom && keptInto) for (const [id, v] of Object.entries(keptFrom)) if (!Object.hasOwn(keptInto, id)) keptInto[id] = v;
+  }
+}
+
+/** Parse the text of state.json. A corrupt file gives null (moved to a backup with recoverCorrupt). */
+function parseFile(raw: string, recoverCorrupt: boolean): State | null {
   const path = stateFile();
-  const raw = await readRaw(path);
-  const out = defaultState();
-  if (raw === null) return out;
   let parsed: unknown;
   try {
     // A byte order mark (written by some editors) is not part of the JSON text.
@@ -175,69 +192,32 @@ export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promis
     if (shapeError) throw new Error(shapeError);
   } catch (err) {
     const why = (err as Error).message;
-    if (!opts.recoverCorrupt) {
+    if (!recoverCorrupt) {
       process.stderr.write(`time-mcp: state.json failed to parse; showing an empty state (${why})\n`);
-      return out;
+      return null;
     }
     const backup = `${path}.corrupted.${new Date().toISOString().replace(/[:.]/g, "-")}`;
     renameSync(path, backup);
     process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})\n`);
-    return out;
+    return null;
   }
+  return fromDoc(parsed as Record<string, unknown>);
+}
+
+/** A state from a parsed document of the right shape. The revision mark is not kept. */
+function fromDoc(p: Record<string, unknown>): State {
+  const out = defaultState();
   const kept: Unparsed = { records: { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() }, extra: emptyMap() };
-  if (isPlainObject(parsed)) {
-    const p = parsed;
-    for (const kind of KINDS) {
-      parseRecords(Object.hasOwn(p, kind) ? p[kind] : undefined, kind, out[kind], kept.records[kind]);
-    }
-    for (const [key, val] of Object.entries(p)) {
-      if (!(KINDS as ReadonlyArray<string>).includes(key)) kept.extra[key] = val;
-    }
+  for (const kind of KINDS) {
+    parseRecords(Object.hasOwn(p, kind) ? p[kind] : undefined, kind, out[kind], kept.records[kind]);
+  }
+  for (const [key, val] of Object.entries(p)) {
+    if (!(KINDS as ReadonlyArray<string>).includes(key) && key !== "revision") kept.extra[key] = val;
   }
   unparsedOf.set(out, kept);
   return out;
 }
 
-/**
- * Write the state to a new temporary file, then rename it over the state file.
- * With `stillHeld`, the lock is checked again just before the rename; a lost
- * lock throws and nothing is saved.
- */
-export async function saveState(state: State, stillHeld?: StillHeld): Promise<void> {
-  const dir = stateDir();
-  mkdirSync(dir, { recursive: true });
-  // Unknown top-level keys and kept malformed records go back unchanged.
-  const kept = unparsedOf.get(state);
-  const out: Record<string, unknown> = Object.assign(emptyMap<unknown>(), kept?.extra);
-  for (const kind of KINDS) {
-    out[kind] = Object.assign(emptyMap<unknown>(), kept?.records[kind], state[kind]);
-  }
-  const tmp = join(dir, `.state-${randomBytes(12).toString("hex")}.tmp`);
-  const target = stateFile();
-  try {
-    writeFileSync(tmp, JSON.stringify(out, null, 2), { encoding: "utf8", flag: "wx" });
-    for (let attempt = 0; ; attempt++) {
-      if (stillHeld && !stillHeld()) {
-        throw new Error("The state file lock was lost to another process (the lease ran out); nothing was saved");
-      }
-      try {
-        renameSync(tmp, target);
-        return;
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code ?? "";
-        if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
-          await sleep(BACKOFF_MS * 2 ** attempt);
-          continue;
-        }
-        throw err;
-      }
-    }
-  } catch (err) {
-    process.stderr.write(`time-mcp: save_state failed: ${(err as Error).message}\n`);
-    try { unlinkSync(tmp); } catch { /* the temporary file may not exist */ }
-    throw err;
-  }
-}
 
 // Retention and size (from the environment; a blank, non-numeric or
 // non-positive value gives the default):
@@ -297,22 +277,52 @@ export function addRecord<K extends Kind>(state: State, kind: K, id: string, rec
   (state[kind] as Record<string, unknown>)[id] = record;
 }
 
-const TMP_RE = /^\.state-[0-9a-f]{24}\.tmp$/;
+/** The document to save: unknown top-level keys and kept malformed records go back unchanged. */
+function toDoc(state: State): Record<string, unknown> {
+  const kept = unparsedOf.get(state);
+  const out: Record<string, unknown> = Object.assign(emptyMap<unknown>(), kept?.extra);
+  for (const kind of KINDS) {
+    out[kind] = Object.assign(emptyMap<unknown>(), kept?.records[kind], state[kind]);
+  }
+  return out;
+}
+
+/** Thrown when other writers won every attempt until the bound. Nothing was changed. */
+export class BusyError extends Error {}
 
 /**
- * Remove temporary files that a crashed save left behind. Only names that
- * saveState makes, and only files older than the lock lease, are removed: a
- * younger file can belong to a holder that is still saving.
+ * Read the current state, let `step` change it, and commit the result as the
+ * next revision. When another writer commits first, the state is read again and
+ * `step` runs again on it, until `timeoutMs`. `step` must have no effect outside
+ * the state it gets; only the result of the committed attempt is returned.
  */
-function sweepTempFiles(dir: string): void {
-  const limit = Date.now() - lockSettings().staleMs;
-  for (const name of readdirSync(dir)) {
-    if (!TMP_RE.test(name)) continue;
-    const path = join(dir, name);
-    try {
-      if (statSync(path).mtimeMs < limit) unlinkSync(path);
-    } catch { /* removed meanwhile, or busy: the next change tries again */ }
+async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: T) => boolean, timeoutMs: number): Promise<T> {
+  const dir = stateDir();
+  const deadline = Date.now() + timeoutMs;
+  for (let attempt = 0; ; attempt++) {
+    const cur = readCurrent(true);
+    pausePoint("read");
+    const result = await step(cur.state);
+    if (!save(result)) return result;
+    if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
+    if (Date.now() >= deadline) {
+      throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
+    }
+    await sleep(Math.random() * Math.min(50, 2 ** attempt));
   }
+}
+
+/**
+ * Replace the whole state with `state` (tests and tools that build a state
+ * from nothing). Any change committed meanwhile is replaced too.
+ */
+export async function saveState(state: State): Promise<void> {
+  await withState((s) => {
+    for (const kind of KINDS) (s as unknown as Record<string, unknown>)[kind] = state[kind];
+    const kept = unparsedOf.get(state);
+    if (kept) unparsedOf.set(s, kept);
+    else unparsedOf.delete(s);
+  });
 }
 
 let queue: Promise<unknown> = Promise.resolve();
@@ -320,30 +330,28 @@ let queue: Promise<unknown> = Promise.resolve();
 const inStep = new AsyncLocalStorage<boolean>();
 
 /**
- * Load, change and save the state as one step. An in-process queue orders the
- * calls of this process; a lock file (see lock.ts) orders separate processes,
- * such as the server and the notify hook.
+ * Load, change and save the state as one step (see store.ts). An in-process
+ * queue orders the calls of this process. `fn` can run more than once, each
+ * time on a fresh copy of the newest state: it must change only that copy.
  */
 export async function withState<T>(
   fn: (s: State) => Promise<T> | T,
-  opts: { saveIf?: (result: T) => boolean } = {},
+  opts: { saveIf?: (result: T) => boolean; timeoutMs?: number } = {},
 ): Promise<T> {
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
-  const next = queue.then(async () => {
-    mkdirSync(stateDir(), { recursive: true });
-    return withFileLock(`${stateFile()}.lock`, async (stillHeld) => {
-      const s = await loadState({ recoverCorrupt: true });
-      // Before fn: fn sees only records inside the retention period, and the
-      // hook never shows a record that finished longer ago than that.
-      pruneFinished(s, Date.now());
-      const result = await inStep.run(true, () => fn(s));
-      if (!opts.saveIf || opts.saveIf(result)) {
-        sweepTempFiles(stateDir());
-        await saveState(s, stillHeld);
-      }
-      return result;
-    });
-  });
+  const next = queue.then(() =>
+    commitLoop(
+      (s) => {
+        // Before fn: fn sees only records inside the retention period, and the
+        // hook never shows a record that finished longer ago than that.
+        pruneFinished(s, Date.now());
+        return inStep.run(true, () => fn(s));
+      },
+      (result) => !opts.saveIf || opts.saveIf(result),
+      opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS"),
+    ),
+  );
   queue = next.catch(() => undefined); // don't poison the queue
   return next as Promise<T>;
 }
+
