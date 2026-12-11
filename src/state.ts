@@ -298,14 +298,14 @@ export class BusyError extends Error {}
  */
 async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: T) => boolean, timeoutMs: number): Promise<T> {
   const dir = stateDir();
-  const deadline = Date.now() + timeoutMs;
+  const deadline = performance.now() + timeoutMs;
   for (let attempt = 0; ; attempt++) {
     const cur = readCurrent(true);
     pausePoint("read");
     const result = await step(cur.state);
     if (!save(result)) return result;
     if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
-    if (Date.now() >= deadline) {
+    if (performance.now() >= deadline) {
       throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
     }
     await sleep(Math.random() * Math.min(50, 2 ** attempt));

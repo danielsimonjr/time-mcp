@@ -70,7 +70,7 @@ describe("commit by revision", () => {
       runs++;
       if (runs === 1) {
         // Another writer commits revision 1 between this read and this commit.
-        expect(commit(tmp, null, { timers: { other001: timer }, stopwatches: {}, alarms: {} }, null, Date.now() + 1000)).toBe(true);
+        expect(commit(tmp, null, { timers: { other001: timer }, stopwatches: {}, alarms: {} }, null, performance.now() + 1000)).toBe(true);
       }
       s.timers.mine0001 = timer;
     });
@@ -80,7 +80,7 @@ describe("commit by revision", () => {
 
   it("a writer that links a freed number below the highest revision is told it lost", () => {
     const doc = (id: string) => ({ timers: { [id]: timer }, stopwatches: {}, alarms: {} });
-    const far = Date.now() + 1000;
+    const far = performance.now() + 1000;
     expect(commit(tmp, null, doc("r1"), null, far)).toBe(true);
     const base = readHead(tmp);
     for (let i = 2; i <= 9; i++) expect(commit(tmp, readHead(tmp), doc(`r${i}`), null, far)).toBe(true);

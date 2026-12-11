@@ -223,7 +223,7 @@ function isCommitted(dir: string, n: number, id: string, deadline: number): bool
     const mark = markOf(parseDoc(next));
     if (mark) return mark.parent === id;
     // Only the fallback writer leaves an unparsed file, while it writes.
-    if (Date.now() > deadline) throw new Error(`Revision ${n + 1} in ${dir} stays unreadable; the result of this change is unknown`);
+    if (performance.now() > deadline) throw new Error(`Revision ${n + 1} in ${dir} stays unreadable; the result of this change is unknown`);
     sleepSync(5);
   }
 }
@@ -232,6 +232,7 @@ function isCommitted(dir: string, n: number, id: string, deadline: number): bool
  * Try to commit `body` as the revision after `base` (null: the first one).
  * True when committed; false when another writer took the number first (read
  * again and apply the change again). After the commit test, nothing throws.
+ * `deadline` is a performance.now() time: a step of the wall clock changes nothing.
  */
 export function commit(dir: string, base: { n: number; id: string } | null, body: Doc, foreignText: string | null, deadline: number): boolean {
   mkdirSync(dir, { recursive: true });

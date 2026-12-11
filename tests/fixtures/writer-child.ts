@@ -3,6 +3,12 @@
 // Adds <count> timers through withState. TIME_MCP_STATE_DIR comes from the parent.
 import { withState } from "../../src/state.ts";
 
+// TIME_MCP_TEST_CLOCK_STEP=1: the wall clock steps one hour forward and back every 10 ms.
+if (process.env.TIME_MCP_TEST_CLOCK_STEP === "1") {
+  const real = Date.now.bind(Date);
+  Date.now = () => real() + (Math.floor(real() / 10) % 2 ? 3_600_000 : -3_600_000);
+}
+
 const tag = process.argv[2];
 const count = Number(process.argv[3]);
 for (let i = 0; i < count; i++) {
