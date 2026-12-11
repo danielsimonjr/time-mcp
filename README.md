@@ -197,12 +197,16 @@ parsing.
   tag characters, variation selectors, the soft hyphen and other invisible
   characters. Two exceptions keep emoji whole: U+200D stays only between two
   pictographs, and U+FE0F stays only after a pictograph (or after `0-9`, `#`,
-  `*` before a keycap). A text above 200 characters is cut to 200 and ends with
-  `...`. A label that another program wrote into the state file is cleaned when
-  it is printed; the file keeps it as it was. The server also answers an
-  unknown tool name itself, with the cleaned name, and cleans the text of every
-  error result. A message of the JSON parser that quotes the state file, and
-  the text of a setting that is not a number, are cleaned on stderr too.
+  `*` before a keycap). A text above 200 characters is cut at the last grapheme
+  boundary that leaves at most 200 characters, and ends with `...`. The cut
+  never leaves a joiner, a selector, or half of an emoji sequence, a flag, a
+  keycap or a letter with its marks. A first grapheme above 200 characters is
+  dropped, and the result is `...`. A label that another program wrote into the
+  state file is cleaned when it is printed; the file keeps it as it was. The
+  server also answers an unknown tool name itself, with the cleaned name, and
+  cleans the text of every error result. A message of the JSON parser that
+  quotes the state file, and the text of a setting that is not a number, are
+  cleaned on stderr too.
 - **Time zones.** Every tool accepts IANA names only (not `UTC+5`). A missing or
   blank `timezone` means the tool's default zone. An invalid one gives
   `Unknown IANA timezone: '<name>'`.
