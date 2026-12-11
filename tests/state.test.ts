@@ -84,7 +84,7 @@ describe("loadState / saveState", () => {
 });
 
 describe("Zod record validation", () => {
-  it("drops a timer missing expires_at and keeps the valid one", async () => {
+  it("hides a timer missing expires_at, keeps it in the file, and shows the valid one", async () => {
     writeFileSync(
       join(tmp, "state.json"),
       JSON.stringify({
@@ -120,7 +120,7 @@ describe("Zod record validation", () => {
     expect(r.status).toBe("ok");
     expect(Number.isNaN(r.timer.remaining_seconds)).toBe(false);
     expect(Number.isFinite(r.timer.remaining_seconds)).toBe(true);
-    // bad timer was silently dropped
+    // the malformed timer is not shown
     const list = JSON.parse(await HANDLERS.timer_list({}));
     expect(list.count).toBe(1);
   });
@@ -150,7 +150,7 @@ describe("withState (mutex)", () => {
           // Yield a tick so naive non-locked impl would race.
           await new Promise((r) => setImmediate(r));
           s.timers[`id${i.toString().padStart(2, "0")}`] = {
-            label: `t${i}`, started_at: "x", expires_at: "x", cancelled_at: null,
+            label: `t${i}`, started_at: "2030-01-01T00:00:00.000Z", expires_at: "2030-01-01T00:05:00.000Z", cancelled_at: null,
           };
         }),
       ),
@@ -164,6 +164,6 @@ describe("withState (mutex)", () => {
     await saveState({ timers: {}, stopwatches: {}, alarms: {} });
     await expect(withState(async () => { throw new Error("nope"); })).rejects.toThrow("nope");
     // Subsequent call must still work.
-    await expect(withState(async (s) => { s.timers.ok = { label: "ok", started_at: "x", expires_at: "x", cancelled_at: null }; return "done"; })).resolves.toBe("done");
+    await expect(withState(async (s) => { s.timers.ok = { label: "ok", started_at: "2030-01-01T00:00:00.000Z", expires_at: "2030-01-01T00:05:00.000Z", cancelled_at: null }; return "done"; })).resolves.toBe("done");
   });
 });

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -36,6 +36,14 @@ describe("D12: the hook runs when started through a symlink", () => {
     expect(r.status).toBe(0);
     const out = JSON.parse(r.stdout);
     expect(out.hookSpecificOutput.additionalContext).toContain("(tea00001) expired");
+  });
+
+  it("writes nothing and prints nothing when nothing is due", () => {
+    const empty = join(tmp, "empty");
+    const r = spawnSync("node", [BUNDLE], { env: { ...process.env, TIME_MCP_STATE_DIR: empty }, input: "{}", encoding: "utf8", timeout: 20_000 });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe("");
+    expect(existsSync(empty)).toBe(false);
   });
 
   it("prints the notification when started by its real path", () => {

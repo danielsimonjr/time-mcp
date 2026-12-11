@@ -82,9 +82,8 @@ parsing.
 - **Time zones.** Every tool accepts IANA names only (not `UTC+5`). A missing or
   blank `timezone` means the tool's default zone. An invalid one gives
   `Unknown IANA timezone: '<name>'`.
-- **Strict 1:1 JSON parity** with the prior Python implementation for valid
-  sequential calls. One observable behavior change in 0.2.0: `stopwatch_stop`
-  is now idempotent (matches `timer_cancel` and `alarm_cancel`).
+- **Idempotent stop and cancel.** `stopwatch_stop`, `timer_cancel` and
+  `alarm_cancel` return OK when repeated; the first timestamp stays.
 - **All datetimes stored as UTC ISO 8601.** Timezone-aware everywhere inside
   the server; conversion happens only at the rendering boundary.
 - **One wall-clock rule** for `convert_time` and `alarm_set`: an hour above 23

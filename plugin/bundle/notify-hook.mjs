@@ -25727,6 +25727,7 @@ async function main() {
   }
   let lines;
   try {
+    if (collectNotifications(await loadState(), DateTime.utc()).lines.length === 0) return 0;
     lines = await withState(
       (s2) => collectNotifications(s2, DateTime.utc()).lines,
       { saveIf: (found) => found.length > 0 }

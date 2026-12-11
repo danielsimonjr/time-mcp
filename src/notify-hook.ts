@@ -2,7 +2,7 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { DateTime } from "luxon";
-import { withState } from "./state.js";
+import { loadState, withState } from "./state.js";
 import { printable } from "./text.js";
 import type { State } from "./state.js";
 
@@ -61,6 +61,8 @@ async function main(): Promise<number> {
   // the next prompt tries again.
   let lines: string[];
   try {
+    // A read-only look first: with nothing due, the hook takes no lock and writes nothing.
+    if (collectNotifications(await loadState(), DateTime.utc()).lines.length === 0) return 0;
     lines = await withState(
       (s) => collectNotifications(s, DateTime.utc()).lines,
       { saveIf: (found) => found.length > 0 },
