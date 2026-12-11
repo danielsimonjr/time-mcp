@@ -6,12 +6,18 @@ import { markOf, mirrorPath, readHead, readText, setting, stateDir, type Doc } f
 
 const isObject = (v: unknown): v is Doc => !!v && typeof v === "object" && !Array.isArray(v);
 
+// The ECMAScript date time string format with a zone: every engine reads it the same way.
+const ZONED_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?(Z|[+-]\d{2}:\d{2})$/;
+
 /** True when a record of `map` is due: not cancelled or notified, its time passed, and inside the retention period. */
 function anyDue(map: unknown, field: string, now: number, oldest: number): boolean {
   if (!isObject(map)) return false;
   for (const rec of Object.values(map)) {
     if (!isObject(rec) || rec.cancelled_at || rec.notified_at) continue;
-    const at = typeof rec[field] === "string" ? Date.parse(rec[field]) : NaN;
+    const v = rec[field];
+    // Only the form that the tools write (a date, a time and an explicit zone) is read
+    // here: Date.parse and luxon read a date alone or a time without a zone differently.
+    const at = typeof v === "string" && ZONED_ISO.test(v) ? Date.parse(v) : NaN;
     if (Number.isNaN(at)) return true; // an unusual form: the full step decides
     if (at <= now && at >= oldest) return true;
   }

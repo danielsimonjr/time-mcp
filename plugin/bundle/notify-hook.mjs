@@ -26732,11 +26732,13 @@ init_store();
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 var isObject3 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var ZONED_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?(Z|[+-]\d{2}:\d{2})$/;
 function anyDue(map2, field, now2, oldest) {
   if (!isObject3(map2)) return false;
   for (const rec of Object.values(map2)) {
     if (!isObject3(rec) || rec.cancelled_at || rec.notified_at) continue;
-    const at = typeof rec[field] === "string" ? Date.parse(rec[field]) : NaN;
+    const v = rec[field];
+    const at = typeof v === "string" && ZONED_ISO.test(v) ? Date.parse(v) : NaN;
     if (Number.isNaN(at)) return true;
     if (at <= now2 && at >= oldest) return true;
   }
