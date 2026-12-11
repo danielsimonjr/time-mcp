@@ -286,6 +286,10 @@ function toDoc(state: State): Record<string, unknown> {
 /** Rounds lost before each committed change (recorded only with TIME_MCP_TEST_ROUNDS, for the stress). */
 export const roundsLost: number[] = [];
 
+/** Consecutive losses after which a writer asks for the turn, and how long others honour it. */
+const TURN_AFTER = Number(process.env.TIME_MCP_TEST_TURN_AFTER) || 3;
+const TURN_LEASE_MS = Number(process.env.TIME_MCP_TEST_TURN_LEASE_MS) || 250;
+
 /** Thrown when other writers won every attempt until the bound. Nothing was changed. */
 export class BusyError extends Error {}
 
@@ -301,9 +305,9 @@ async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: 
   let myTurn = false;
   try {
     for (let attempt = 0; ; attempt++) {
-      // Liveness only: wait while another writer that lost twice has its turn
-      // (a turn older than a quarter of the bound is ignored).
-      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, timeoutMs / 4)) await sleep(2);
+      // Liveness only: wait while another writer that lost TURN_AFTER times in a row has the turn
+      // (a turn seen for TURN_LEASE_MS is ignored: a short lease on this process's monotonic clock).
+      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, TURN_LEASE_MS)) await sleep(2);
       const cur = readCurrent(true);
       pausePoint("read");
       const result = await step(cur.state);
@@ -315,8 +319,8 @@ async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: 
       if (performance.now() >= deadline) {
         throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed, and the call is safe to repeat`);
       }
-      // A writer that lost asks for the turn at once; waits grow with consecutive losses (at most 100 ms).
-      if (!myTurn) myTurn = takeTurn(dir);
+      // Waits grow with consecutive losses (at most 100 ms); after TURN_AFTER losses the writer asks for the turn.
+      if (!myTurn && attempt + 1 >= TURN_AFTER) myTurn = takeTurn(dir);
       await sleep(Math.random() * Math.min(100, 4 * 2 ** attempt));
     }
   } finally {

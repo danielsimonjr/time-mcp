@@ -40066,7 +40066,6 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
-  linkSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -40126,10 +40125,19 @@ var code = (err) => err.code ?? "";
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
+var pausedAt = /* @__PURE__ */ new Set();
 function pausePoint(point) {
   const spec = process.env.TIME_MCP_TEST_PAUSE;
-  if (!spec || !spec.startsWith(`${point}:`)) return;
-  const file2 = spec.slice(point.length + 1);
+  if (!spec) return;
+  const colon = spec.indexOf(":");
+  const points = spec.slice(0, colon).split("+");
+  if (!points.includes(point)) return;
+  let file2 = spec.slice(colon + 1);
+  if (points.length > 1) {
+    if (pausedAt.has(point)) return;
+    pausedAt.add(point);
+    file2 = `${file2}-${point}`;
+  }
   const fd = openSync(`${file2}.at`, "w");
   closeSync(fd);
   while (!existsSync(`${file2}.go`)) sleepSync(5);
@@ -40255,44 +40263,7 @@ function writeNew(path, text, flush = false) {
   }
 }
 var durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
-var io = { writeNew, link: linkSync, rename: renameSync };
-var NO_LINK = /* @__PURE__ */ new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
-function linksWork(dir) {
-  const probe = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
-  const target = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
-  writeNew(probe, "");
-  try {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        linkSync(probe, target);
-        removeQuietly(target);
-        return true;
-      } catch (err) {
-        if (!TRANSIENT.has(code(err)) || attempt >= RETRY_DELAYS_MS.length) return false;
-        sleepSync(RETRY_DELAYS_MS[attempt]);
-      }
-    }
-  } finally {
-    removeQuietly(probe);
-  }
-}
-var linkSupport = /* @__PURE__ */ new Set();
-function linksHere(dir) {
-  if (process.env.TIME_MCP_TEST_NO_LINK) return false;
-  if (linkSupport.has(dir)) return true;
-  if (!linksWork(dir)) return false;
-  linkSupport.add(dir);
-  return true;
-}
-function claimByLink(tmp, name) {
-  try {
-    io.link(tmp, name);
-    return true;
-  } catch (err) {
-    if (code(err) === "EEXIST" || NO_LINK.has(code(err)) || TRANSIENT.has(code(err))) return false;
-    throw err;
-  }
-}
+var io = { writeNew, rename: renameSync };
 var claimPath = (dir, n2) => join(dir, `state.r${n2}.claim`);
 var CLAIM_STALE_MS = 1e4;
 var CLAIM_PID_GRACE_MS = 2e3;
@@ -40353,31 +40324,27 @@ function commit(dir, base, body, foreignText, deadline) {
   let taken = false;
   let claimed = null;
   try {
-    writeNew(tmp, textFor(n2), durable());
+    writeNew(tmp, "");
     pausePoint("temp");
     const m = claimByRename(dir, n2);
     if (m === null) return false;
     claimed = m;
-    const links = linksHere(dir);
-    const copy = links && m === n2 ? null : tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     n2 = m;
+    const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     try {
-      if (copy) writeNew(copy, textFor(n2), durable());
+      writeNew(copy, textFor(n2), durable());
       pausePoint("claimed");
-      if (links) taken = claimByLink(copy ?? tmp, revPath(dir, n2));
-      else if (copy) {
-        try {
-          renameRetry(copy, revPath(dir, n2));
-          taken = true;
-        } catch (err) {
-          if (!TRANSIENT.has(code(err))) throw err;
-        }
+      try {
+        renameRetry(copy, revPath(dir, n2));
+        taken = true;
+      } catch (err) {
+        if (!TRANSIENT.has(code(err))) throw err;
       }
     } finally {
-      if (copy) removeQuietly(copy);
+      removeQuietly(copy);
     }
     if (!taken) return false;
-    pausePoint("linked");
+    pausePoint("renamed");
     mine = isCommitted(dir, n2, id, deadline);
     if (!mine) removeQuietly(revPath(dir, n2));
     return mine;
@@ -40479,6 +40446,7 @@ function collect(dir) {
         if (processAlive(mark.pid)) break;
         unlinkSync(tmpPath(dir, mark.pid, mark.id));
       }
+      pausePoint("removal");
       unlinkSync(revPath(dir, r));
     }
     const names = readdirSync(dir);
@@ -40686,6 +40654,8 @@ function toDoc(state) {
   return out;
 }
 var roundsLost = [];
+var TURN_AFTER = Number(process.env.TIME_MCP_TEST_TURN_AFTER) || 3;
+var TURN_LEASE_MS = Number(process.env.TIME_MCP_TEST_TURN_LEASE_MS) || 250;
 var BusyError = class extends Error {
 };
 async function commitLoop(step, save, timeoutMs) {
@@ -40694,7 +40664,7 @@ async function commitLoop(step, save, timeoutMs) {
   let myTurn2 = false;
   try {
     for (let attempt = 0; ; attempt++) {
-      while (!myTurn2 && performance.now() < deadline && otherHasTurn(dir, timeoutMs / 4)) await sleep2(2);
+      while (!myTurn2 && performance.now() < deadline && otherHasTurn(dir, TURN_LEASE_MS)) await sleep2(2);
       const cur = readCurrent(true);
       pausePoint("read");
       const result = await step(cur.state);
@@ -40706,7 +40676,7 @@ async function commitLoop(step, save, timeoutMs) {
       if (performance.now() >= deadline) {
         throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed, and the call is safe to repeat`);
       }
-      if (!myTurn2) myTurn2 = takeTurn(dir);
+      if (!myTurn2 && attempt + 1 >= TURN_AFTER) myTurn2 = takeTurn(dir);
       await sleep2(Math.random() * Math.min(100, 4 * 2 ** attempt));
     }
   } finally {
