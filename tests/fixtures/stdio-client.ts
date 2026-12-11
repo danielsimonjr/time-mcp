@@ -58,6 +58,12 @@ export class StdioClient {
   }
 }
 
+/** The text of the first content item of a tool result. */
+export function textOf(r: Reply): string {
+  const content = (r.result ?? {}).content as Array<{ text: string }> | undefined;
+  return String(content?.[0]?.text ?? "");
+}
+
 /** A digest of a folder: every file name, size and content; "absent" when the folder does not exist. */
 export function snapshot(dir: string): string {
   if (!existsSync(dir)) return "absent";

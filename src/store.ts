@@ -368,13 +368,26 @@ function isCommitted(dir: string, n: number, id: string, deadline: number): bool
 }
 
 /**
+ * Run a step that creates a file. When the file system refuses (permission, a
+ * read-only folder, a full disk, a path that is not a folder), the error has one
+ * clear message that names the folder and the code, and nothing was changed.
+ */
+function guarded<T>(dir: string, step: () => T): T {
+  try {
+    return step();
+  } catch (err) {
+    throw new Error(`Cannot write to the state folder ${dir} (${code(err) || (err as Error).message}); nothing was changed`, { cause: err });
+  }
+}
+
+/**
  * Try to commit `body` as the revision after `base` (null: the first one).
  * True when committed; false when another writer took the number first (read
  * again and apply the change again). After the commit test, nothing throws.
  * `deadline` is a performance.now() time: a step of the wall clock changes nothing.
  */
 export function commit(dir: string, base: { n: number; id: string } | null, body: Doc, foreignText: string | null, deadline: number): boolean {
-  mkdirSync(dir, { recursive: true });
+  guarded(dir, () => mkdirSync(dir, { recursive: true }));
   let n = (base?.n ?? 0) + 1;
   const id = randomBytes(12).toString("hex");
   const textFor = (k: number) => JSON.stringify({ ...body, revision: { n: k, id, parent: base?.id ?? "", pid: process.pid } satisfies Mark }, null, 2);
@@ -383,16 +396,19 @@ export function commit(dir: string, base: { n: number; id: string } | null, body
   let taken = false;
   let claimed: number | null = null;
   try {
-    writeNew(tmp, ""); // the "writer not finished" evidence for removal, named by this revision's id
+    guarded(dir, () => writeNew(tmp, "")); // the "writer not finished" evidence for removal, named by this revision's id
     pausePoint("temp");
-    const m = claimByRename(dir, n);
+    // A slow disk: past the deadline, no new phase starts. Nothing is committed before the rename.
+    if (performance.now() > deadline) return false;
+    const m = guarded(dir, () => claimByRename(dir, n));
     if (m === null) return false;
     claimed = m;
     n = m;
     const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     try {
-      writeNew(copy, textFor(n), durable());
+      guarded(dir, () => writeNew(copy, textFor(n), durable()));
       pausePoint("claimed");
+      if (performance.now() > deadline) return false;
       try {
         renameRetry(copy, revPath(dir, n));
         taken = true;

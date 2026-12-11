@@ -15,6 +15,17 @@ const UNSAFE_CODES: Array<[number, number]> = [
   [0x2060, 0x2064], // word joiner and invisible operators
   [0x2066, 0x2069], // bidi isolates
   [0xfeff, 0xfeff], // zero-width no-break space (byte order mark)
+  [0x00ad, 0x00ad], // soft hyphen
+  [0x034f, 0x034f], // combining grapheme joiner
+  [0x115f, 0x1160], // Hangul fillers
+  [0x17b4, 0x17b5], // Khmer inherent vowels
+  [0x180b, 0x180f], // Mongolian free variation selectors and vowel separator
+  [0x3164, 0x3164], // Hangul filler
+  [0xfe00, 0xfe0e], // variation selectors (FE0F, emoji presentation, stays)
+  [0xffa0, 0xffa0], // halfwidth Hangul filler
+  [0xfff9, 0xfffb], // interlinear annotation controls
+  [0xe0000, 0xe007f], // tag characters: invisible text that a model can read
+  [0xe0100, 0xe01ef], // variation selectors supplement
 ];
 const UNSAFE_RE = new RegExp(
   `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,

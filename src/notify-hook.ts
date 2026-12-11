@@ -59,10 +59,12 @@ async function main(): Promise<number> {
   // TIME_MCP_HOOK_TIMEOUT_MS, it prints nothing: nothing was marked, so the
   // records stay due and the next prompt shows them.
   let lines: string[];
+  let header: string;
   try {
     if (!mayBeDue(Date.now())) return 0;
-    const { notifyDue } = await import("./notify-step.js");
-    lines = await notifyDue(setting("TIME_MCP_HOOK_TIMEOUT_MS"));
+    const step = await import("./notify-step.js");
+    lines = await step.notifyDue(setting("TIME_MCP_HOOK_TIMEOUT_MS"));
+    header = step.DATA_HEADER;
   } catch {
     return 0;
   }
@@ -71,7 +73,7 @@ async function main(): Promise<number> {
   const payload = {
     hookSpecificOutput: {
       hookEventName: "UserPromptSubmit",
-      additionalContext: lines.join("\n"),
+      additionalContext: [header, ...lines].join("\n"),
     },
   };
   // Wait until the payload is flushed: process.exit could cut a large write to a pipe.

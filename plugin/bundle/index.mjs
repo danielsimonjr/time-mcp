@@ -40336,8 +40336,15 @@ function isCommitted(dir, n2, id, deadline) {
     sleepSync(5);
   }
 }
+function guarded(dir, step) {
+  try {
+    return step();
+  } catch (err) {
+    throw new Error(`Cannot write to the state folder ${dir} (${code(err) || err.message}); nothing was changed`, { cause: err });
+  }
+}
 function commit(dir, base, body, foreignText, deadline) {
-  mkdirSync(dir, { recursive: true });
+  guarded(dir, () => mkdirSync(dir, { recursive: true }));
   let n2 = (base?.n ?? 0) + 1;
   const id = randomBytes(12).toString("hex");
   const textFor = (k) => JSON.stringify({ ...body, revision: { n: k, id, parent: base?.id ?? "", pid: process.pid } }, null, 2);
@@ -40346,16 +40353,18 @@ function commit(dir, base, body, foreignText, deadline) {
   let taken = false;
   let claimed = null;
   try {
-    writeNew(tmp, "");
+    guarded(dir, () => writeNew(tmp, ""));
     pausePoint("temp");
-    const m = claimByRename(dir, n2);
+    if (performance.now() > deadline) return false;
+    const m = guarded(dir, () => claimByRename(dir, n2));
     if (m === null) return false;
     claimed = m;
     n2 = m;
     const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     try {
-      writeNew(copy, textFor(n2), durable());
+      guarded(dir, () => writeNew(copy, textFor(n2), durable()));
       pausePoint("claimed");
+      if (performance.now() > deadline) return false;
       try {
         renameRetry(copy, revPath(dir, n2));
         taken = true;
@@ -40707,12 +40716,13 @@ async function commitLoop(step, save, timeoutMs) {
       pausePoint("read");
       const result = await step(cur.state);
       if (!save(result)) return result;
+      if (performance.now() >= deadline) throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (the disk is slow or other processes keep changing it); nothing was changed, and the call is safe to repeat`);
       if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) {
         if (testSwitch("TIME_MCP_TEST_ROUNDS")) roundsLost.push(attempt);
         return result;
       }
       if (performance.now() >= deadline) {
-        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed, and the call is safe to repeat`);
+        throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (${attempt + 1} attempts: other processes changed it first, or the disk is slow); nothing was changed, and the call is safe to repeat`);
       }
       if (!myTurn2 && attempt + 1 >= TURN_AFTER) myTurn2 = takeTurn(dir);
       await sleep2(Math.random() * Math.min(100, 4 * 2 ** attempt));
@@ -43865,8 +43875,30 @@ var UNSAFE_CODES = [
   // word joiner and invisible operators
   [8294, 8297],
   // bidi isolates
-  [65279, 65279]
+  [65279, 65279],
   // zero-width no-break space (byte order mark)
+  [173, 173],
+  // soft hyphen
+  [847, 847],
+  // combining grapheme joiner
+  [4447, 4448],
+  // Hangul fillers
+  [6068, 6069],
+  // Khmer inherent vowels
+  [6155, 6159],
+  // Mongolian free variation selectors and vowel separator
+  [12644, 12644],
+  // Hangul filler
+  [65024, 65038],
+  // variation selectors (FE0F, emoji presentation, stays)
+  [65440, 65440],
+  // halfwidth Hangul filler
+  [65529, 65531],
+  // interlinear annotation controls
+  [917504, 917631],
+  // tag characters: invisible text that a model can read
+  [917760, 917999]
+  // variation selectors supplement
 ];
 var UNSAFE_RE = new RegExp(
   `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,

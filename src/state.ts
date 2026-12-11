@@ -339,12 +339,14 @@ async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: 
       pausePoint("read");
       const result = await step(cur.state);
       if (!save(result)) return result;
+      // A slow disk: a change that did not start its commit by the deadline gives up, with nothing changed.
+      if (performance.now() >= deadline) throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (the disk is slow or other processes keep changing it); nothing was changed, and the call is safe to repeat`);
       if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) {
         if (testSwitch("TIME_MCP_TEST_ROUNDS")) roundsLost.push(attempt);
         return result;
       }
       if (performance.now() >= deadline) {
-        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed, and the call is safe to repeat`);
+        throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (${attempt + 1} attempts: other processes changed it first, or the disk is slow); nothing was changed, and the call is safe to repeat`);
       }
       // Waits grow with consecutive losses (at most 100 ms); after TURN_AFTER losses the writer asks for the turn.
       if (!myTurn && attempt + 1 >= TURN_AFTER) myTurn = takeTurn(dir);
