@@ -40043,7 +40043,7 @@ function friendlyDateTime(dateTimeish) {
 // src/state.ts
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes as randomBytes2 } from "node:crypto";
-import { mkdirSync, readFileSync as readFileSync2, renameSync, unlinkSync as unlinkSync2, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync as readFileSync2, renameSync, statSync as statSync2, unlinkSync as unlinkSync2, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -40412,6 +40412,18 @@ function addRecord(state, kind, id, record2) {
   }
   state[kind][id] = record2;
 }
+var TMP_RE = /^\.state-[0-9a-f]{24}\.tmp$/;
+function sweepTempFiles(dir) {
+  const limit = Date.now() - lockSettings().staleMs;
+  for (const name of readdirSync(dir)) {
+    if (!TMP_RE.test(name)) continue;
+    const path = join(dir, name);
+    try {
+      if (statSync2(path).mtimeMs < limit) unlinkSync2(path);
+    } catch {
+    }
+  }
+}
 var queue = Promise.resolve();
 var inStep = new AsyncLocalStorage();
 async function withState(fn, opts = {}) {
@@ -40422,7 +40434,10 @@ async function withState(fn, opts = {}) {
       const s2 = await loadState({ recoverCorrupt: true });
       pruneFinished(s2, Date.now());
       const result = await inStep.run(true, () => fn(s2));
-      if (!opts.saveIf || opts.saveIf(result)) await saveState(s2, stillHeld);
+      if (!opts.saveIf || opts.saveIf(result)) {
+        sweepTempFiles(stateDir());
+        await saveState(s2, stillHeld);
+      }
       return result;
     });
   });

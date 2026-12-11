@@ -1,11 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DateTime } from "luxon";
 import { z } from "zod";
-import { withFileLock, type StillHeld } from "./lock.js";
+import { lockSettings, withFileLock, type StillHeld } from "./lock.js";
 
 // ---------------------------------------------------------------------------
 // Zod schemas for record validation
@@ -297,6 +297,24 @@ export function addRecord<K extends Kind>(state: State, kind: K, id: string, rec
   (state[kind] as Record<string, unknown>)[id] = record;
 }
 
+const TMP_RE = /^\.state-[0-9a-f]{24}\.tmp$/;
+
+/**
+ * Remove temporary files that a crashed save left behind. Only names that
+ * saveState makes, and only files older than the lock lease, are removed: a
+ * younger file can belong to a holder that is still saving.
+ */
+function sweepTempFiles(dir: string): void {
+  const limit = Date.now() - lockSettings().staleMs;
+  for (const name of readdirSync(dir)) {
+    if (!TMP_RE.test(name)) continue;
+    const path = join(dir, name);
+    try {
+      if (statSync(path).mtimeMs < limit) unlinkSync(path);
+    } catch { /* removed meanwhile, or busy: the next change tries again */ }
+  }
+}
+
 let queue: Promise<unknown> = Promise.resolve();
 // Set while a withState step runs: a nested call would wait for itself.
 const inStep = new AsyncLocalStorage<boolean>();
@@ -319,7 +337,10 @@ export async function withState<T>(
       // hook never shows a record that finished longer ago than that.
       pruneFinished(s, Date.now());
       const result = await inStep.run(true, () => fn(s));
-      if (!opts.saveIf || opts.saveIf(result)) await saveState(s, stillHeld);
+      if (!opts.saveIf || opts.saveIf(result)) {
+        sweepTempFiles(stateDir());
+        await saveState(s, stillHeld);
+      }
       return result;
     });
   });

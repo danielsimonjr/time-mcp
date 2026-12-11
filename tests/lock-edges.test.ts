@@ -107,6 +107,20 @@ describe("lock edge cases", () => {
     rmdirSync(guard);
   }, 20_000);
 
+  it("a change removes temporary files older than the lease and keeps fresh ones", async () => {
+    const oldTmp = join(tmp, `.state-${"a".repeat(24)}.tmp`);
+    const freshTmp = join(tmp, `.state-${"b".repeat(24)}.tmp`);
+    const other = join(tmp, "notes.tmp");
+    for (const f of [oldTmp, freshTmp, other]) writeFileSync(f, "{}");
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(oldTmp, old, old);
+    utimesSync(other, old, old);
+    await withState((s) => { s.timers.sweep001 = timer; });
+    expect(existsSync(oldTmp)).toBe(false);
+    expect(existsSync(freshTmp)).toBe(true);
+    expect(existsSync(other)).toBe(true);
+  });
+
   it("the guard serialises a stale-lock break with a new owner", async () => {
     // Two waiters see the same dead lock. Whatever the order, at most one holds the lock at a time.
     process.env.TIME_MCP_LOCK_TIMEOUT_MS = "5000";
