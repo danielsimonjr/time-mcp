@@ -40726,7 +40726,7 @@ async function withState(fn, opts = {}) {
     opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS")
   );
   const next = queue.then(() => run().catch((err) => {
-    if (err instanceof BusyError) return run();
+    if (err instanceof BusyError && opts.retryBusy !== false) return run();
     throw err;
   }));
   queue = next.catch(() => void 0);

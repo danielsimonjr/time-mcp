@@ -26706,7 +26706,7 @@ async function withState(fn, opts = {}) {
     opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS")
   );
   const next = queue.then(() => run().catch((err) => {
-    if (err instanceof BusyError) return run();
+    if (err instanceof BusyError && opts.retryBusy !== false) return run();
     throw err;
   }));
   queue = next.catch(() => void 0);
@@ -26811,7 +26811,7 @@ __export(notify_step_exports, {
 function notifyDue(timeoutMs) {
   return withState(
     (s2) => collectNotifications(s2, DateTime.utc()).lines,
-    { saveIf: (found) => found.length > 0, timeoutMs }
+    { saveIf: (found) => found.length > 0, timeoutMs, retryBusy: false }
   );
 }
 function formatSeconds(s2) {

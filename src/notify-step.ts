@@ -13,7 +13,7 @@ import type { State } from "./state.js";
 export function notifyDue(timeoutMs: number): Promise<string[]> {
   return withState(
     (s) => collectNotifications(s, DateTime.utc()).lines,
-    { saveIf: (found) => found.length > 0, timeoutMs },
+    { saveIf: (found) => found.length > 0, timeoutMs, retryBusy: false },
   );
 }
 

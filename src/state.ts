@@ -348,7 +348,7 @@ const inStep = new AsyncLocalStorage<boolean>();
  */
 export async function withState<T>(
   fn: (s: State) => Promise<T> | T,
-  opts: { saveIf?: (result: T) => boolean; timeoutMs?: number } = {},
+  opts: { saveIf?: (result: T) => boolean; timeoutMs?: number; retryBusy?: boolean } = {},
 ): Promise<T> {
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
   const run = () => commitLoop(
@@ -361,9 +361,10 @@ export async function withState<T>(
     (result) => !opts.saveIf || opts.saveIf(result),
     opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS"),
   );
-  // One more bound before the error reaches the caller: a BusyError changed nothing.
+  // One more bound before the error reaches the caller (a BusyError changed nothing); the hook
+  // opts out: its bound keeps a prompt fast, and its records stay due for the next prompt.
   const next = queue.then(() => run().catch((err) => {
-    if (err instanceof BusyError) return run();
+    if (err instanceof BusyError && opts.retryBusy !== false) return run();
     throw err;
   }));
   queue = next.catch(() => undefined); // don't poison the queue
