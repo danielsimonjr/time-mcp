@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Invalid clock times are refused.** `today at 25:99`, `tomorrow at 24:00` and ISO times with an hour above 23 or a minute or second above 59 no longer roll into the next day.
 - **A DST-gap time is refused by `alarm_set`,** with the same message as `convert_time`. `alarm_set` moved it forward before. A time that occurs twice at a fall-back takes the earlier offset in both tools.
 - **One zone validator for every tool.** Only IANA names are valid: `alarm_set` no longer accepts `UTC+5`. A blank `timezone` means the tool's default zone. An invalid zone gives `Unknown IANA timezone: '<name>'` in every tool (`convert_time` said "Unknown source/target timezone"; `alarm_set` said "Could not parse alarm time").
+- **A failed `timer_cancel`, `stopwatch_stop` or `alarm_cancel` writes nothing.** An unknown id, an id of another kind or a prototype name committed a new revision (and created the state folder when it was missing). These tools now save only when a record changes, so a repeated cancel or stop writes nothing either.
 - **Test switches work only in a test process.** A `TIME_MCP_TEST_*` variable (pause points, turn settings, round counts) counts only when `NODE_ENV` is `test`. A production process that inherits one no longer stops at a pause point.
 - **`label: null` and `timezone: null` are refused by the validator,** as the published schema already refused them. The served `tools/list` output is unchanged.
 

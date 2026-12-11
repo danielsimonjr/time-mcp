@@ -80,10 +80,11 @@ describe("a tool that loses its first attempt returns the winning attempt's resu
     ["stopwatch_stop", "stopwatches", "stopwatch_id", "stopped_at", "stopwatch"],
     ["alarm_cancel", "alarms", "alarm_id", "cancelled_at", "alarm"],
   ] as const) {
-    it(`${tool}: a record created during the pause is found, and the stored time is the returned one`, async () => {
-      const id = `${kind.slice(0, 1)}late0001`;
-      const out = JSON.parse(await withLoss([TOOL, tool, JSON.stringify({ [idKey]: id })], () =>
-        withState((s) => { (s[kind] as Record<string, unknown>)[id] = kind === "timers" ? timer : kind === "alarms" ? alarm : stopwatch; })));
+    it(`${tool}: after a lost attempt, the stored time is the returned one`, async () => {
+      // The record exists at the read, so the first attempt changes it and loses its number.
+      await seed();
+      const id = { timers: "t0000001", stopwatches: "w0000001", alarms: "a0000001" }[kind];
+      const out = JSON.parse(await withLoss([TOOL, tool, JSON.stringify({ [idKey]: id })], other));
       const rec = (await loadState())[kind][id] as Record<string, unknown>;
       expect(out.status).toBe("ok");
       expect(typeof rec[field]).toBe("string");

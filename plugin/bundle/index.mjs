@@ -44125,19 +44125,24 @@ var HANDLERS = {
   async timer_cancel(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
     let found = false;
+    let changed = false;
     let view = null;
     await withState(async (s2) => {
       found = false;
+      changed = false;
       view = null;
       const r = getRecord(s2.timers, timer_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
       if (!nowStr) throw new Error("DateTime.utc().toISO() returned null");
-      if (!r.cancelled_at) r.cancelled_at = nowStr;
+      if (!r.cancelled_at) {
+        r.cancelled_at = nowStr;
+        changed = true;
+      }
       found = true;
       view = timerView(timer_id, r, now3);
-    });
+    }, { saveIf: () => changed });
     if (!found) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
     return JSON.stringify({ status: "ok", timer: view });
   },
@@ -44172,19 +44177,24 @@ var HANDLERS = {
   async stopwatch_stop(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     let found = false;
+    let changed = false;
     let view = null;
     await withState(async (s2) => {
       found = false;
+      changed = false;
       view = null;
       const r = getRecord(s2.stopwatches, stopwatch_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
       if (!nowStr) throw new Error("DateTime.utc().toISO() returned null");
-      if (!r.stopped_at) r.stopped_at = nowStr;
+      if (!r.stopped_at) {
+        r.stopped_at = nowStr;
+        changed = true;
+      }
       found = true;
       view = stopwatchView(stopwatch_id, r, now3);
-    });
+    }, { saveIf: () => changed });
     if (!found) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
     return JSON.stringify({ status: "ok", stopwatch: view });
   },
@@ -44242,19 +44252,24 @@ var HANDLERS = {
   async alarm_cancel(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
     let found = false;
+    let changed = false;
     let view = null;
     await withState(async (s2) => {
       found = false;
+      changed = false;
       view = null;
       const r = getRecord(s2.alarms, alarm_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
       if (!nowStr) throw new Error("DateTime.utc().toISO() returned null");
-      if (!r.cancelled_at) r.cancelled_at = nowStr;
+      if (!r.cancelled_at) {
+        r.cancelled_at = nowStr;
+        changed = true;
+      }
       found = true;
       view = alarmView(alarm_id, r, now3);
-    });
+    }, { saveIf: () => changed });
     if (!found) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
     return JSON.stringify({ status: "ok", alarm: view });
   }
