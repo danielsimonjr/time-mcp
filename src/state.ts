@@ -5,7 +5,7 @@ import { DateTime } from "luxon";
 import { z } from "zod";
 import { retentionSettings } from "./settings.js";
 export { retentionSettings };
-import { commit, markOf, mirrorPath, pausePoint, readHead, readText, setting, stateDir } from "./store.js";
+import { commit, markOf, mirrorPath, otherHasTurn, pausePoint, readHead, readText, releaseTurn, setting, stateDir, takeTurn } from "./store.js";
 
 // ---------------------------------------------------------------------------
 // Zod schemas for record validation
@@ -282,17 +282,24 @@ export class BusyError extends Error {}
 async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: T) => boolean, timeoutMs: number): Promise<T> {
   const dir = stateDir();
   const deadline = performance.now() + timeoutMs;
-  for (let attempt = 0; ; attempt++) {
-    const cur = readCurrent(true);
-    pausePoint("read");
-    const result = await step(cur.state);
-    if (!save(result)) return result;
-    if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
-    if (performance.now() >= deadline) {
-      throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
+  let myTurn = false;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      // Liveness only: wait while another writer that lost twice has its turn.
+      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, timeoutMs)) await sleep(2);
+      const cur = readCurrent(true);
+      pausePoint("read");
+      const result = await step(cur.state);
+      if (!save(result)) return result;
+      if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
+      if (performance.now() >= deadline) {
+        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
+      }
+      if (attempt >= 1 && !myTurn) myTurn = takeTurn(dir);
+      await sleep(Math.random() * Math.min(50, 2 ** attempt));
     }
-    // Random backoff that grows with each loss, so that many writers spread out instead of colliding again.
-    await sleep(Math.random() * Math.min(500, 5 * 2 ** attempt));
+  } finally {
+    if (myTurn) releaseTurn(dir);
   }
 }
 

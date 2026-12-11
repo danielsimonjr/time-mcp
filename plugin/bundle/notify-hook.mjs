@@ -47,6 +47,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeSync
 } from "node:fs";
@@ -228,6 +229,35 @@ function commit(dir, base, body, foreignText, deadline) {
     if (mine) collect(dir);
   }
 }
+function takeTurn(dir) {
+  try {
+    writeNew(turnPath(dir), String(process.pid));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function otherHasTurn(dir, maxAgeMs) {
+  let text;
+  let mtime;
+  try {
+    text = readFileSync(turnPath(dir), "utf8");
+    mtime = statSync(turnPath(dir)).mtimeMs;
+  } catch {
+    return false;
+  }
+  const pid = Number(text);
+  if (pid === process.pid) return false;
+  if (processAlive(pid) && Math.abs(Date.now() - mtime) < maxAgeMs) return true;
+  removeQuietly(turnPath(dir));
+  return false;
+}
+function releaseTurn(dir) {
+  try {
+    if (readFileSync(turnPath(dir), "utf8") === String(process.pid)) unlinkSync(turnPath(dir));
+  } catch {
+  }
+}
 function renameRetry(from, to) {
   for (let attempt = 0; ; attempt++) {
     try {
@@ -292,7 +322,7 @@ function collect(dir) {
   } catch {
   }
 }
-var SETTINGS, KEEP, RETRY_DELAYS_MS, TRANSIENT, REV_RE, TMP_RE, mirrorPath, revPath, tmpPath, code, isObject, NO_LINK, MTMP_RE;
+var SETTINGS, KEEP, RETRY_DELAYS_MS, TRANSIENT, REV_RE, TMP_RE, mirrorPath, revPath, tmpPath, code, isObject, NO_LINK, turnPath, MTMP_RE;
 var init_store = __esm({
   "src/store.ts"() {
     "use strict";
@@ -311,6 +341,7 @@ var init_store = __esm({
     code = (err) => err.code ?? "";
     isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
     NO_LINK = /* @__PURE__ */ new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
+    turnPath = (dir) => join(dir, "state.turn");
     MTMP_RE = /^state\.m(\d+)-[0-9a-f]{24}\.json$/;
   }
 });
@@ -26507,16 +26538,23 @@ function toDoc(state) {
 async function commitLoop(step, save, timeoutMs) {
   const dir = stateDir();
   const deadline = performance.now() + timeoutMs;
-  for (let attempt = 0; ; attempt++) {
-    const cur = readCurrent(true);
-    pausePoint("read");
-    const result = await step(cur.state);
-    if (!save(result)) return result;
-    if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
-    if (performance.now() >= deadline) {
-      throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
+  let myTurn = false;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, timeoutMs)) await sleep(2);
+      const cur = readCurrent(true);
+      pausePoint("read");
+      const result = await step(cur.state);
+      if (!save(result)) return result;
+      if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
+      if (performance.now() >= deadline) {
+        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
+      }
+      if (attempt >= 1 && !myTurn) myTurn = takeTurn(dir);
+      await sleep(Math.random() * Math.min(50, 2 ** attempt));
     }
-    await sleep(Math.random() * Math.min(500, 5 * 2 ** attempt));
+  } finally {
+    if (myTurn) releaseTurn(dir);
   }
 }
 async function withState(fn, opts = {}) {

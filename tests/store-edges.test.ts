@@ -103,6 +103,21 @@ describe("commit by revision", () => {
     }
   });
 
+  it("a turn file of a dead process is ignored and removed; a live one delays a change by at most the bound", async () => {
+    const dead = Bun.spawnSync([process.execPath, "-e", "0"]);
+    await Bun.write(join(tmp, "state.turn"), String(dead.pid));
+    let t0 = performance.now();
+    await withState((s) => { s.timers.turn0001 = timer; });
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(existsSync(join(tmp, "state.turn"))).toBe(false);
+    process.env.TIME_MCP_LOCK_TIMEOUT_MS = "300";
+    await Bun.write(join(tmp, "state.turn"), String(process.ppid)); // a live process that never releases it
+    t0 = performance.now();
+    await withState((s) => { s.timers.turn0002 = timer; });
+    expect(performance.now() - t0).toBeLessThan(1500);
+    expect(Object.keys((await loadState()).timers).sort()).toEqual(["turn0001", "turn0002"]);
+  });
+
   it("a nested withState call fails at once instead of waiting for ever", async () => {
     await expect(withState(() => withState(() => 1))).rejects.toThrow(/nested/i);
     await withState((s) => { s.timers.after001 = timer; });

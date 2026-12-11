@@ -20,7 +20,7 @@
 import { randomBytes } from "node:crypto";
 import {
   closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
-  renameSync, unlinkSync, writeSync,
+  renameSync, statSync, unlinkSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -270,6 +270,48 @@ export function commit(dir: string, base: { n: number; id: string } | null, body
     if (mine) collect(dir);
   }
 }
+// The turn: a hint for fairness only. A writer that lost twice creates
+// `state.turn` (exclusive create) with its pid; other writers wait while the
+// turn belongs to a live process and is younger than `maxAgeMs`. The link
+// alone decides which writer commits, so no race on this file (a removal and
+// a create at the same time, a wrong age after a clock step) can lose a change:
+// at worst a writer waits or retries.
+const turnPath = (dir: string) => join(dir, "state.turn");
+
+/** True when this process now holds the turn. */
+export function takeTurn(dir: string): boolean {
+  try {
+    writeNew(turnPath(dir), String(process.pid));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when another live process holds a turn younger than maxAgeMs. A dead or old turn is removed. */
+export function otherHasTurn(dir: string, maxAgeMs: number): boolean {
+  let text: string | null;
+  let mtime: number;
+  try {
+    text = readFileSync(turnPath(dir), "utf8");
+    mtime = statSync(turnPath(dir)).mtimeMs;
+  } catch {
+    return false;
+  }
+  const pid = Number(text);
+  if (pid === process.pid) return false;
+  if (processAlive(pid) && Math.abs(Date.now() - mtime) < maxAgeMs) return true;
+  removeQuietly(turnPath(dir));
+  return false;
+}
+
+/** Give the turn back, if this process holds it. */
+export function releaseTurn(dir: string): void {
+  try {
+    if (readFileSync(turnPath(dir), "utf8") === String(process.pid)) unlinkSync(turnPath(dir));
+  } catch { /* gone already */ }
+}
+
 /** Rename with retries for a target that another process has open (Windows). */
 function renameRetry(from: string, to: string): void {
   for (let attempt = 0; ; attempt++) {

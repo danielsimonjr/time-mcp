@@ -40072,6 +40072,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeSync
 } from "node:fs";
@@ -40266,6 +40267,36 @@ function commit(dir, base, body, foreignText, deadline) {
     if (mine) afterCommit(dir, n2, foreignText);
     removeQuietly(tmp);
     if (mine) collect(dir);
+  }
+}
+var turnPath = (dir) => join(dir, "state.turn");
+function takeTurn(dir) {
+  try {
+    writeNew(turnPath(dir), String(process.pid));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function otherHasTurn(dir, maxAgeMs) {
+  let text;
+  let mtime;
+  try {
+    text = readFileSync(turnPath(dir), "utf8");
+    mtime = statSync(turnPath(dir)).mtimeMs;
+  } catch {
+    return false;
+  }
+  const pid = Number(text);
+  if (pid === process.pid) return false;
+  if (processAlive(pid) && Math.abs(Date.now() - mtime) < maxAgeMs) return true;
+  removeQuietly(turnPath(dir));
+  return false;
+}
+function releaseTurn(dir) {
+  try {
+    if (readFileSync(turnPath(dir), "utf8") === String(process.pid)) unlinkSync(turnPath(dir));
+  } catch {
   }
 }
 function renameRetry(from, to) {
@@ -40523,16 +40554,23 @@ var BusyError = class extends Error {
 async function commitLoop(step, save, timeoutMs) {
   const dir = stateDir();
   const deadline = performance.now() + timeoutMs;
-  for (let attempt = 0; ; attempt++) {
-    const cur = readCurrent(true);
-    pausePoint("read");
-    const result = await step(cur.state);
-    if (!save(result)) return result;
-    if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
-    if (performance.now() >= deadline) {
-      throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
+  let myTurn = false;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, timeoutMs)) await sleep2(2);
+      const cur = readCurrent(true);
+      pausePoint("read");
+      const result = await step(cur.state);
+      if (!save(result)) return result;
+      if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
+      if (performance.now() >= deadline) {
+        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
+      }
+      if (attempt >= 1 && !myTurn) myTurn = takeTurn(dir);
+      await sleep2(Math.random() * Math.min(50, 2 ** attempt));
     }
-    await sleep2(Math.random() * Math.min(500, 5 * 2 ** attempt));
+  } finally {
+    if (myTurn) releaseTurn(dir);
   }
 }
 var queue = Promise.resolve();
