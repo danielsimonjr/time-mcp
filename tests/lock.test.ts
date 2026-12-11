@@ -26,14 +26,17 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-function runChild(tag: string, count: number): Promise<number | null> {
+/** Resolves to "exit <code>", with the child's stderr appended when the code is not 0. */
+function runChild(tag: string, count: number): Promise<string> {
   return new Promise((done) => {
     const child = spawn(process.execPath, [CHILD, tag, String(count)], {
       env: { ...process.env, TIME_MCP_STATE_DIR: tmp },
       stdio: ["ignore", "ignore", "pipe"],
       timeout: CHILD_TIMEOUT_MS,
     });
-    child.on("exit", (code) => done(code));
+    let err = "";
+    child.stderr.on("data", (d) => { err += String(d); });
+    child.on("close", (code) => done(code === 0 ? "exit 0" : `exit ${code}: ${err}`));
   });
 }
 
@@ -43,7 +46,7 @@ const timer = { label: null, started_at: "2030-01-01T00:00:00.000Z", expires_at:
 describe("D3: the state file lock covers separate processes", () => {
   it("two processes that add 60 timers each save all 120", async () => {
     const codes = await Promise.all([runChild("a", 60), runChild("b", 60)]);
-    expect(codes).toEqual([0, 0]);
+    expect(codes).toEqual(["exit 0", "exit 0"]);
     const onDisk = JSON.parse(readFileSync(join(tmp, "state.json"), "utf8"));
     expect(Object.keys(onDisk.timers)).toHaveLength(120);
     expect(existsSync(lockPath())).toBe(false);

@@ -10,7 +10,7 @@
 //   TIME_MCP_LOCK_TIMEOUT_MS  how long a caller waits for the lock (default 5000)
 //   TIME_MCP_LOCK_STALE_MS    the lease: an older lock is stale (default 30000)
 import { randomBytes } from "node:crypto";
-import { closeSync, linkSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, linkSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 
 const DEFAULTS = { TIME_MCP_LOCK_TIMEOUT_MS: 5000, TIME_MCP_LOCK_STALE_MS: 30000 } as const;
 const POLL_MIN_MS = 5;
@@ -26,15 +26,25 @@ function setting(name: keyof typeof DEFAULTS): number {
 
 interface LockInfo { pid: number; token: string; at: number }
 
+// A lock file whose content cannot be read yet (its owner is still writing it,
+// or it holds garbage) has an unknown pid (0). Only its age can make it stale.
 function readInfo(path: string): LockInfo | null {
   try {
     const v = JSON.parse(readFileSync(path, "utf8")) as Partial<LockInfo>;
     if (typeof v.pid === "number" && typeof v.token === "string" && typeof v.at === "number") return v as LockInfo;
-    return { pid: 0, token: "", at: 0 }; // unreadable content: treat as stale
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    return { pid: 0, token: "", at: 0 }; // partly written or garbage: treat as stale
   }
+  try {
+    return { pid: 0, token: "", at: statSync(path).mtimeMs };
+  } catch {
+    return null; // removed meanwhile
+  }
+}
+
+function isStale(held: LockInfo, staleMs: number): boolean {
+  if (Date.now() - held.at > staleMs) return true;
+  return held.pid > 0 && !processAlive(held.pid);
 }
 
 function processAlive(pid: number): boolean {
@@ -47,12 +57,16 @@ function processAlive(pid: number): boolean {
   }
 }
 
+const BUSY_CODES = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
+
 function tryCreate(path: string, info: LockInfo): boolean {
   let fd: number;
   try {
     fd = openSync(path, "wx");
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    // EEXIST: another process holds the lock. On Windows a lock file that its
+    // owner is removing gives EPERM, EACCES or EBUSY for a short time: wait too.
+    if (BUSY_CODES.has((err as NodeJS.ErrnoException).code ?? "")) return false;
     throw err;
   }
   try {
@@ -91,13 +105,11 @@ export async function withFileLock<T>(path: string, fn: () => Promise<T>): Promi
     mine.at = Date.now();
     if (tryCreate(path, mine)) break;
     const held = readInfo(path);
-    if (held && (!processAlive(held.pid) || Date.now() - held.at > staleMs)) {
+    if (held && isStale(held, staleMs)) {
       removeStale(path, held);
-      continue;
-    }
-    if (Date.now() >= deadline) {
+    } else if (Date.now() >= deadline) {
       throw new Error(
-        `The state file is locked by process ${held?.pid ?? "unknown"} (lock file ${path}); gave up after ${timeoutMs} ms. Nothing was changed.`,
+        `The state file is locked by process ${held?.pid || "unknown"} (lock file ${path}); gave up after ${timeoutMs} ms. Nothing was changed.`,
       );
     }
     await sleep(POLL_MIN_MS + Math.random() * (POLL_MAX_MS - POLL_MIN_MS));

@@ -40048,7 +40048,7 @@ import { join } from "node:path";
 
 // src/lock.ts
 import { randomBytes } from "node:crypto";
-import { closeSync, linkSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, linkSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 var DEFAULTS = { TIME_MCP_LOCK_TIMEOUT_MS: 5e3, TIME_MCP_LOCK_STALE_MS: 3e4 };
 var POLL_MIN_MS = 5;
 var POLL_MAX_MS = 25;
@@ -40063,11 +40063,18 @@ function readInfo(path) {
   try {
     const v = JSON.parse(readFileSync(path, "utf8"));
     if (typeof v.pid === "number" && typeof v.token === "string" && typeof v.at === "number") return v;
-    return { pid: 0, token: "", at: 0 };
   } catch (err) {
     if (err.code === "ENOENT") return null;
-    return { pid: 0, token: "", at: 0 };
   }
+  try {
+    return { pid: 0, token: "", at: statSync(path).mtimeMs };
+  } catch {
+    return null;
+  }
+}
+function isStale(held, staleMs) {
+  if (Date.now() - held.at > staleMs) return true;
+  return held.pid > 0 && !processAlive(held.pid);
 }
 function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -40078,12 +40085,13 @@ function processAlive(pid) {
     return err.code === "EPERM";
   }
 }
+var BUSY_CODES = /* @__PURE__ */ new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
 function tryCreate(path, info) {
   let fd;
   try {
     fd = openSync(path, "wx");
   } catch (err) {
-    if (err.code === "EEXIST") return false;
+    if (BUSY_CODES.has(err.code ?? "")) return false;
     throw err;
   }
   try {
@@ -40122,13 +40130,11 @@ async function withFileLock(path, fn) {
     mine.at = Date.now();
     if (tryCreate(path, mine)) break;
     const held = readInfo(path);
-    if (held && (!processAlive(held.pid) || Date.now() - held.at > staleMs)) {
+    if (held && isStale(held, staleMs)) {
       removeStale(path, held);
-      continue;
-    }
-    if (Date.now() >= deadline) {
+    } else if (Date.now() >= deadline) {
       throw new Error(
-        `The state file is locked by process ${held?.pid ?? "unknown"} (lock file ${path}); gave up after ${timeoutMs} ms. Nothing was changed.`
+        `The state file is locked by process ${held?.pid || "unknown"} (lock file ${path}); gave up after ${timeoutMs} ms. Nothing was changed.`
       );
     }
     await sleep2(POLL_MIN_MS + Math.random() * (POLL_MAX_MS - POLL_MIN_MS));
