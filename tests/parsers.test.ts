@@ -18,7 +18,7 @@ describe("parseDuration", () => {
     expect(() => parseDuration("")).toThrow("Duration is empty");
     expect(() => parseDuration("   ")).toThrow("Duration is empty");
   });
-  it("rejects malformed durations with the exact Python wording", () => {
+  it("rejects malformed durations with the exact wording", () => {
     expect(() => parseDuration("xyz")).toThrow("Malformed duration 'xyz'; expected forms like '5m', '1h30m', '90s', '2d'");
     expect(() => parseDuration("1m2h")).toThrow(/Malformed duration '1m2h'/);  // out-of-order
     expect(() => parseDuration("1.5h")).toThrow(/Malformed duration '1\.5h'/);
@@ -80,7 +80,7 @@ describe("parseAlarmTime — chrono fallback", () => {
   //  "next Tuesday at 3pm" test above already exercises chrono's forwardDate
   //  behavior on a weekday phrase, which is robust under any clock. Time-only
   //  forwardDate is chrono's behavior, not ours.)
-  it("throws on unparseable input with Python's exact wording", () => {
+  it("throws on unparseable input with the exact wording", () => {
     expect(() => parseAlarmTime("not a real time at all")).toThrow("Could not parse alarm time: 'not a real time at all'");
   });
 });

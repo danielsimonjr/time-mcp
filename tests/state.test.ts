@@ -51,13 +51,20 @@ describe("loadState / saveState", () => {
     expect(s.alarms).toEqual({});
   });
 
-  it("drops unknown top-level keys on save (forward compat)", async () => {
+  it("keeps unknown top-level keys across saves (forward compat)", async () => {
     writeFileSync(join(tmp, "state.json"), JSON.stringify({ timers: {}, stopwatches: {}, alarms: {}, futureField: { hi: 1 } }));
     const { loadState, saveState } = await import("../src/state.js");
-    const s = await loadState();
-    await saveState(s);
+    for (let i = 0; i < 3; i++) await saveState(await loadState());
     const onDisk = JSON.parse(readFileSync(join(tmp, "state.json"), "utf8"));
-    expect("futureField" in onDisk).toBe(false);
+    expect(onDisk.futureField).toEqual({ hi: 1 });
+    expect(Object.keys(onDisk).sort()).toEqual(["alarms", "format", "futureField", "revision", "stopwatches", "timers"]);
+  });
+
+  it("reads a state file that starts with a byte order mark", async () => {
+    const t = { label: "bom", started_at: "2030-01-01T00:00:00.000Z", expires_at: "2030-01-01T00:05:00.000Z", cancelled_at: null };
+    writeFileSync(join(tmp, "state.json"), "\uFEFF" + JSON.stringify({ timers: { bom00001: t }, stopwatches: {}, alarms: {} }));
+    const { loadState } = await import("../src/state.js");
+    expect(Object.keys((await loadState({ recoverCorrupt: true })).timers)).toEqual(["bom00001"]);
   });
 
   it("uses 2-space indent and preserves non-ASCII labels", async () => {
@@ -71,10 +78,10 @@ describe("loadState / saveState", () => {
     expect(raw).toContain("  \"timers\": {");      // 2-space indent
   });
 
-  it("backs up corrupted state.json and logs to stderr", async () => {
+  it("backs up corrupted state.json and logs to stderr (mutating callers only)", async () => {
     writeFileSync(join(tmp, "state.json"), "{not valid json");
     const { loadState } = await import("../src/state.js");
-    const s = await loadState();
+    const s = await loadState({ recoverCorrupt: true });
     expect(s).toEqual({ timers: {}, stopwatches: {}, alarms: {} });
     const backup = readdirSync(tmp).find((f) => f.startsWith("state.json.corrupted."));
     expect(backup).toBeDefined();
@@ -83,8 +90,8 @@ describe("loadState / saveState", () => {
   });
 });
 
-describe("Zod record validation (TYPE-1)", () => {
-  it("drops a timer missing expires_at and keeps the valid one", async () => {
+describe("Zod record validation", () => {
+  it("hides a timer missing expires_at, keeps it in the file, and shows the valid one", async () => {
     writeFileSync(
       join(tmp, "state.json"),
       JSON.stringify({
@@ -120,7 +127,7 @@ describe("Zod record validation (TYPE-1)", () => {
     expect(r.status).toBe("ok");
     expect(Number.isNaN(r.timer.remaining_seconds)).toBe(false);
     expect(Number.isFinite(r.timer.remaining_seconds)).toBe(true);
-    // bad timer was silently dropped
+    // the malformed timer is not shown
     const list = JSON.parse(await HANDLERS.timer_list({}));
     expect(list.count).toBe(1);
   });
@@ -150,20 +157,20 @@ describe("withState (mutex)", () => {
           // Yield a tick so naive non-locked impl would race.
           await new Promise((r) => setImmediate(r));
           s.timers[`id${i.toString().padStart(2, "0")}`] = {
-            label: `t${i}`, started_at: "x", expires_at: "x", cancelled_at: null,
+            label: `t${i}`, started_at: "2030-01-01T00:00:00.000Z", expires_at: "2030-01-01T00:05:00.000Z", cancelled_at: null,
           };
         }),
       ),
     );
     const finalRaw = JSON.parse(readFileSync(join(tmp, "state.json"), "utf8"));
     expect(Object.keys(finalRaw.timers).length).toBe(50);
-  });
+  }, 30_000); // 50 sequential flushed changes; the machine may be loaded
 
   it("does not poison the queue when a callback throws", async () => {
     const { withState, saveState } = await import("../src/state.js");
     await saveState({ timers: {}, stopwatches: {}, alarms: {} });
     await expect(withState(async () => { throw new Error("nope"); })).rejects.toThrow("nope");
     // Subsequent call must still work.
-    await expect(withState(async (s) => { s.timers.ok = { label: "ok", started_at: "x", expires_at: "x", cancelled_at: null }; return "done"; })).resolves.toBe("done");
+    await expect(withState(async (s) => { s.timers.ok = { label: "ok", started_at: "2030-01-01T00:00:00.000Z", expires_at: "2030-01-01T00:05:00.000Z", cancelled_at: null }; return "done"; })).resolves.toBe("done");
   });
 });

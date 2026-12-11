@@ -3,7 +3,7 @@
 A TypeScript MCP server providing time, timezone, timer, stopwatch, and alarm
 tools for Claude Code. Built on
 [`@modelcontextprotocol/server`](https://github.com/modelcontextprotocol/typescript-sdk)
-v2 (MCP 2026-07-28 / MCP 2.0), [Luxon](https://moment.github.io/luxon/) for timezone/DST, and
+v2 (protocol revision 2025-11-25), [Luxon](https://moment.github.io/luxon/) for timezone/DST, and
 [`chrono-node`](https://github.com/wanasit/chrono) for natural-language alarm
 parsing.
 
@@ -45,10 +45,9 @@ parsing.
 
 ## Design notes
 
-- **MCP 2026-07-28 (MCP 2.0).** The server uses `serveStdio` from the v2 SDK and
-  implements `server/discover` for stateless capability negotiation. Legacy clients
-  that still send the `initialize` handshake continue to work on the same stdio
-  connection.
+- **MCP 2025-11-25.** The server uses `serveStdio` from the v2 SDK and negotiates
+  the SDK's `LATEST_PROTOCOL_VERSION` (2025-11-25). Clients that send the
+  `initialize` handshake work on the same stdio connection.
 - **No daemons.** Status is *computed* at read time from stored timestamps.
   To react when a timer expires or an alarm fires, pair with Claude Code's
   `/loop` to poll, e.g.:
@@ -61,19 +60,109 @@ parsing.
   When wired as a `UserPromptSubmit` hook in `~/.claude/settings.json`, it
   injects emoji-prefixed notifications for timers/alarms that have fired since
   the last check (one-shot via `notified_at`). See **Notification hook** below.
-- **Persistent state** at `~/.time-mcp/state.json` (override via
-  `TIME_MCP_STATE_DIR` env var). Atomic writes via temp-file rename, with
-  retry-on-Windows-sharing-violation. UTF-8 throughout — emoji and accented
-  labels round-trip cleanly. Concurrent mutations serialized via an in-process
-  mutex. Corrupted state files are backed up to
-  `state.json.corrupted.<timestamp>` instead of silently discarded.
-- **Strict 1:1 JSON parity** with the prior Python implementation for valid
-  sequential calls. One observable behavior change in 0.2.0: `stopwatch_stop`
-  is now idempotent (matches `timer_cancel` and `alarm_cancel`).
+- **Persistent state** in `~/.time-mcp/` (override via `TIME_MCP_STATE_DIR`
+  env var; a blank value counts as absent). UTF-8 throughout — emoji and
+  accented labels round-trip cleanly.
+- **Changes by revision, no lock.** Each change is a new file
+  `state.r<N>.json`; the highest `N` that parses is the state.
+  A writer reads revision `N` and claims number `N+1` with an exclusive create
+  of `state.r<N+1>.claim`, so one writer takes each number. It writes, flushes
+  and closes a complete copy, and renames it to the revision name, so a
+  revision name appears only with its complete content. The same path works on
+  every file system (no hard links are needed).
+  A writer that loses reads the new state and applies its change again.
+  Every revision names its parent by a random id, so a writer that takes a
+  number freed by the removal of old revisions sees that the next revision does
+  not name it, and applies its change again.
+  Removal keeps 4 revisions below the highest and waits for a writer that still
+  runs (for at most 64 revisions and 2 minutes, so a reused process id cannot
+  stop it for ever).
+  A claim without a revision whose process is gone, or that this process has
+  seen unchanged for 10 s, is skipped and the writer takes the
+  next number. A killed writer therefore blocks nobody.
+  **Invariants**, each with the tests that fail when it breaks:
+  1. A revision name appears only with its complete content (a closed, flushed
+     file is renamed). Tests: "no partial revision is ever visible".
+  2. A rename replaces an existing name, so this is its only guard: only the
+     holder of a claim renames to its number, a claim is removed only after its
+     revision is gone, and a number whose revision exists is never claimed
+     again. Tests: "the rename never replaces a committed revision", "a writer
+     killed at any point".
+  3. A writer that skips a claim holds a claim above it and then looks again at
+     each skipped number. Tests: "a writer that skips a dead claim".
+  4. A revision counts only when nothing above it exists and no live claim
+     waits above it, or the next revision names its random id as parent.
+     Tests: "freed numbers", "a paused writer never overwrites".
+  5. No decision reads the wall clock or a file time; ages are this process's
+     monotonic observation. Tests: "writers whose wall clocks differ by two
+     hours"; the `--clock` stress.
+  6. EPERM, EACCES and EBUSY mean "busy: look again", never "gone" or a crash.
+     Tests: "Windows busy errors".
+  7. A revision that does not parse is never built over; it is set aside.
+     Tests: "a damaged revision after a crash of the machine".
+  8. A change is a pure function of the state it read; only the committed
+     attempt's result is returned. Tests: `retry-handlers.test.ts`.
+  The design assumes atomic exclusive creates and renames, a local file
+  system, and that all writers run on one computer.
+  One change takes about 35 ms on an idle Windows computer (29 ms with
+  `TIME_MCP_FSYNC=0`): it creates and renames several small files.
+  **Power loss:** each revision file is flushed before it gets its name; the folder is not flushed, so a power loss can lose the last changes
+  whose names had not reached the disk. A revision that does not parse after a
+  crash is renamed to `state.r<N>.json.damaged-<id>` (never deleted), and the
+  state continues from the newest revision that parses, with one warning.
+  A revision with a `format` above this version's is refused with a message,
+  never overwritten. A writer that lost 3 times in a row creates `state.turn`; others
+  wait for it for at most 250 ms; this file only orders attempts.
+  Settings: `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000, range 1 to 60000) bounds
+  how long a change tries again when other writers win;
+  `TIME_MCP_HOOK_TIMEOUT_MS` (default 1000, range 1 to 60000) is the same bound
+  for the notification hook; `TIME_MCP_FSYNC` (default on; `0` turns the flush off).
+  A blank, non-numeric, zero or negative time gives the default.
+  `TIME_MCP_LOCK_STALE_MS` is read and ignored.
+  **With time-mcp 0.5.0 in the same folder:** 0.5.0 reads and writes only
+  `state.json`, the copy of the highest revision, and drops the revision mark
+  when it saves. The next change of this version merges a `state.json` without
+  the mark: it adds records that are missing and fields that are not set. 0.5.0
+  never deletes a record and every field is set once (a cancel, stop or
+  notification time), so the merge cannot bring back a cancelled alarm. A 0.5.0
+  write that lands between this version's check and its copy to `state.json`
+  can be replaced by the copy, and 0.5.0 can overwrite a change it did not
+  read. No change of this version that is in a revision is lost.
+- **Bounded state file.** Each change removes records that finished more than
+  `TIME_MCP_RETENTION_DAYS` (default 30, range 1 to 36500) ago: a timer or
+  alarm when it was cancelled, or else at its expiry or fire time; a stopwatch
+  when it was stopped. The list tools therefore show records of that period
+  only. A start tool refuses a new record when the file holds
+  `TIME_MCP_MAX_RECORDS` (default 10000, range 1 to 1000000) valid records. A
+  blank, non-numeric or non-positive value gives the default. Malformed records are
+  never removed and never counted. Unknown top-level keys are kept.
+- **No silent data loss.** Only a missing state file means an empty state; any
+  other read error fails the tool call and writes nothing. A record that fails
+  validation (for example a timestamp that is not ISO 8601) is not shown, is
+  named on stderr, and stays unchanged in the file. A state file that is not
+  valid JSON (or is JSON of the wrong shape) is shown as empty; the next change moves it to
+  `state.json.corrupted.<timestamp>`. Read-only tools never write or rename.
+- **Ids and labels.** Record ids must match `[A-Za-z0-9_-]{1,64}` and are read
+  with an own-key test from maps that have no prototype. Labels are at most 200
+  characters (code points); control characters, line separators, bidi controls
+  and invisible characters become a space (the zero-width joiner stays).
+- **Time zones.** Every tool accepts IANA names only (not `UTC+5`). A missing or
+  blank `timezone` means the tool's default zone. An invalid one gives
+  `Unknown IANA timezone: '<name>'`.
+- **Idempotent stop and cancel.** `stopwatch_stop`, `timer_cancel` and
+  `alarm_cancel` return OK when repeated; the first timestamp stays.
 - **All datetimes stored as UTC ISO 8601.** Timezone-aware everywhere inside
   the server; conversion happens only at the rendering boundary.
-- **DST-correct**: `convert_time` rejects nonexistent wall-clock times (DST
-  spring-forward gap) via a UTC round-trip check.
+- **One wall-clock rule** for `convert_time` and `alarm_set`: an hour above 23
+  or a minute above 59 is refused; a time inside a DST spring-forward gap is
+  refused with a message that names the gap; a time that occurs twice at a DST
+  fall-back takes the earlier offset (the first occurrence).
+- **Process time zone does not matter.** Natural-language alarm times are read
+  against the current instant and the offset of the alarm's zone. A duration
+  after `in` or before `from now` / `later` (`in 2h`, `in 2 hours`, `in an
+  hour`, `in half an hour`, `in 1.5 hours`, `2 weeks from now`) is added to the
+  current instant; a day is 86400 seconds. Durations are at most 36500 days.
+  A date without a time (`2026-03-10`) means 12:00 in the alarm's zone.
 
 ## Companion skill
 
@@ -174,6 +263,15 @@ repeat. Output looks like:
 🔔 Alarm 'meeting prep' (a8Kp2Lw9) fired 12s ago
 ```
 
+The hook shows at most `TIME_MCP_HOOK_MAX_LINES` records per prompt (default
+20, range 1 to 1000) and one line that counts the others; those show on the
+next prompt. With nothing due, the hook reads the highest revision, writes
+nothing and loads no date or schema library. With something due, it commits the
+notification marks as a new revision. When other writers win until
+`TIME_MCP_HOOK_TIMEOUT_MS`, it prints nothing and marks nothing, so the records
+show on the next prompt. A hook that is killed after its commit and before it
+prints loses that notification.
+
 The hook fails silently — any unexpected error returns exit code 0 with no
 output, so a malformed state file or missing build never blocks your prompt.
 
@@ -181,17 +279,20 @@ output, so a malformed state file or missing build never blocks your prompt.
 
 ```bash
 bun run typecheck   # tsc --noEmit
-bun run lint        # eslint src tests --max-warnings 0
-bun test            # bun:test — 95 tests across 10 files
+bun run lint        # oxlint src tests
+bun test            # bun:test
 bun run build       # emit dist/
+bun run bundle      # rebuild plugin/bundle/
+bun run check:bundle-content   # committed bundles equal a fresh build
 ```
 
-The test suite uses `process.env.TIME_MCP_STATE_DIR` (set to a per-test tmp
-dir) to isolate state, so it never touches your real `~/.time-mcp/state.json`.
-A mutex regression test races 50 concurrent `withState` callers and asserts no
-lost updates; a corrupted-state test verifies the `.corrupted.<timestamp>`
-backup behavior; a DST spring-forward test pins system time to 2026-03-08 and
-verifies the round-trip gap detection.
+A preload (`tests/setup.ts`) sets `TIME_MCP_STATE_DIR` to a temporary folder,
+so no test touches your real `~/.time-mcp/` folder. The multi-process test runs two
+child processes that save 120 timers between them. The time zone test runs the
+alarm parser in child processes under several `TZ` values with a pinned clock.
+The interleaving tests stop a writer at each step and resume or kill it.
+`bun scripts/stress.ts --procs 8 --count 50 --runs 30 [--kill] [--clock]` runs
+the stress test of separate writers.
 
 ## License
 

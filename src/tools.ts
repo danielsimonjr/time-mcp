@@ -1,9 +1,12 @@
 import type { Tool } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { DateTime } from "luxon";
-import { loadState, withState, makeId, type TimerRecord, type StopwatchRecord, type AlarmRecord } from "./state.js";
+import { loadState, withState, makeId, getRecord, addRecord, RecordLimitError, type TimerRecord, type StopwatchRecord, type AlarmRecord } from "./state.js";
 import { parseDuration, parseAlarmTime } from "./parsers.js";
 import { getCurrentTime, convertTime } from "./time.js";
+import { acceptLabel } from "./text.js";
+
+const errorResult = (err: unknown): string => JSON.stringify({ status: "error", error: (err as Error).message });
 
 export type ToolHandler = (raw: unknown) => Promise<string>;
 
@@ -207,7 +210,7 @@ function timerView(id: string, r: TimerRecord, now: DateTime): {
   };
 }
 
-const TimerStartArgs = z.object({ duration: z.string(), label: z.string().nullish() });
+const TimerStartArgs = z.object({ duration: z.string(), label: z.string().optional() });
 const TimerIdArgs = z.object({ timer_id: z.string() });
 
 function stopwatchView(id: string, r: StopwatchRecord, now: DateTime): {
@@ -223,7 +226,7 @@ function stopwatchView(id: string, r: StopwatchRecord, now: DateTime): {
   };
 }
 
-const StopwatchStartArgs = z.object({ label: z.string().nullish() });
+const StopwatchStartArgs = z.object({ label: z.string().optional() });
 const StopwatchIdArgs = z.object({ stopwatch_id: z.string() });
 
 function alarmView(id: string, r: AlarmRecord, now: DateTime): {
@@ -241,16 +244,16 @@ function alarmView(id: string, r: AlarmRecord, now: DateTime): {
   };
 }
 
-const AlarmSetArgs = z.object({ when: z.string(), label: z.string().nullish(), timezone: z.string().nullish() });
+const AlarmSetArgs = z.object({ when: z.string(), label: z.string().optional(), timezone: z.string().optional() });
 const AlarmIdArgs = z.object({ alarm_id: z.string() });
 
 // ---------------------------------------------------------------------------
-// HANDLERS map — populated incrementally in Tasks 6, 7, 8.
+// HANDLERS map: one handler per tool in TOOLS.
 // ---------------------------------------------------------------------------
 
 export const HANDLERS: Record<string, ToolHandler> = {
   async get_current_time(raw) {
-    const { timezone } = z.object({ timezone: z.string().nullish() }).parse(raw);
+    const { timezone } = z.object({ timezone: z.string().optional() }).parse(raw);
     return getCurrentTime(timezone ?? null);
   },
   async convert_time(raw) {
@@ -261,6 +264,8 @@ export const HANDLERS: Record<string, ToolHandler> = {
   },
   async timer_start(raw) {
     const { duration, label } = TimerStartArgs.parse(raw);
+    let cleanLabel: string | null;
+    try { cleanLabel = acceptLabel(label); } catch (err) { return errorResult(err); }
     let seconds: number;
     try {
       seconds = parseDuration(duration);
@@ -272,15 +277,20 @@ export const HANDLERS: Record<string, ToolHandler> = {
     if (!expiresAtRaw) throw new Error("DateTime.utc().plus().toISO() returned null — Luxon internal error");
     const expiresAt = expiresAtRaw;
     const id = makeId();
-    await withState(async (s) => {
-      s.timers[id] = { label: label ?? null, started_at: startedAt, expires_at: expiresAt, cancelled_at: null };
-    });
-    return JSON.stringify({ status: "ok", timer_id: id, label: label ?? null, duration_seconds: seconds, expires_at: expiresAt });
+    try {
+      await withState(async (s) => {
+        addRecord(s, "timers", id, { label: cleanLabel, started_at: startedAt, expires_at: expiresAt, cancelled_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
+    return JSON.stringify({ status: "ok", timer_id: id, label: cleanLabel, duration_seconds: seconds, expires_at: expiresAt });
   },
   async timer_check(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
     const s = await loadState();
-    const r = s.timers[timer_id];
+    const r = getRecord(s.timers, timer_id);
     if (!r) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
     return JSON.stringify({ status: "ok", timer: timerView(timer_id, r, DateTime.utc()) });
   },
@@ -295,7 +305,9 @@ export const HANDLERS: Record<string, ToolHandler> = {
     let found = false;
     let view: ReturnType<typeof timerView> | null = null;
     await withState(async (s) => {
-      const r = s.timers[timer_id];
+      found = false; // each attempt starts again: an earlier attempt that lost the race left no result
+      view = null;
+      const r = getRecord(s.timers, timer_id);
       if (!r) return;
       const now = DateTime.utc();
       const nowStr = now.toISO();
@@ -309,27 +321,36 @@ export const HANDLERS: Record<string, ToolHandler> = {
   },
   async stopwatch_start(raw) {
     const { label } = StopwatchStartArgs.parse(raw);
+    let cleanLabel: string | null;
+    try { cleanLabel = acceptLabel(label); } catch (err) { return errorResult(err); }
     const startedAt = nowIso();
     const id = makeId();
-    await withState(async (s) => {
-      s.stopwatches[id] = { label: label ?? null, started_at: startedAt, stopped_at: null };
-    });
-    return JSON.stringify({ status: "ok", stopwatch_id: id, label: label ?? null });
+    try {
+      await withState(async (s) => {
+        addRecord(s, "stopwatches", id, { label: cleanLabel, started_at: startedAt, stopped_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
+    return JSON.stringify({ status: "ok", stopwatch_id: id, label: cleanLabel });
   },
   async stopwatch_check(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     const s = await loadState();
-    const r = s.stopwatches[stopwatch_id];
+    const r = getRecord(s.stopwatches, stopwatch_id);
     if (!r) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
     return JSON.stringify({ status: "ok", stopwatch: stopwatchView(stopwatch_id, r, DateTime.utc()) });
   },
-  // *** Spec §9.2: idempotent stop. Differs from Python — first-stop wins. ***
+  // Idempotent stop: the first stopped_at wins.
   async stopwatch_stop(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     let found = false;
     let view: ReturnType<typeof stopwatchView> | null = null;
     await withState(async (s) => {
-      const r = s.stopwatches[stopwatch_id];
+      found = false; // each attempt starts again: an earlier attempt that lost the race left no result
+      view = null;
+      const r = getRecord(s.stopwatches, stopwatch_id);
       if (!r) return;
       const now = DateTime.utc();
       const nowStr = now.toISO();
@@ -349,6 +370,8 @@ export const HANDLERS: Record<string, ToolHandler> = {
   },
   async alarm_set(raw) {
     const { when, label, timezone } = AlarmSetArgs.parse(raw);
+    let cleanLabel: string | null;
+    try { cleanLabel = acceptLabel(label); } catch (err) { return errorResult(err); }
     let fires: DateTime;
     try {
       fires = parseAlarmTime(when, timezone ?? undefined);
@@ -363,15 +386,20 @@ export const HANDLERS: Record<string, ToolHandler> = {
     if (!firesAtRaw) throw new Error("fires.toUTC().toISO() returned null — Luxon internal error");
     const firesAt = firesAtRaw;
     const id = makeId();
-    await withState(async (s) => {
-      s.alarms[id] = { label: label ?? null, fires_at: firesAt, cancelled_at: null };
-    });
-    return JSON.stringify({ status: "ok", alarm_id: id, label: label ?? null, fires_at: firesAt });
+    try {
+      await withState(async (s) => {
+        addRecord(s, "alarms", id, { label: cleanLabel, fires_at: firesAt, cancelled_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
+    return JSON.stringify({ status: "ok", alarm_id: id, label: cleanLabel, fires_at: firesAt });
   },
   async alarm_check(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
     const s = await loadState();
-    const r = s.alarms[alarm_id];
+    const r = getRecord(s.alarms, alarm_id);
     if (!r) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
     return JSON.stringify({ status: "ok", alarm: alarmView(alarm_id, r, DateTime.utc()) });
   },
@@ -386,7 +414,9 @@ export const HANDLERS: Record<string, ToolHandler> = {
     let found = false;
     let view: ReturnType<typeof alarmView> | null = null;
     await withState(async (s) => {
-      const r = s.alarms[alarm_id];
+      found = false; // each attempt starts again: an earlier attempt that lost the race left no result
+      view = null;
+      const r = getRecord(s.alarms, alarm_id);
       if (!r) return;
       const now = DateTime.utc();
       const nowStr = now.toISO();

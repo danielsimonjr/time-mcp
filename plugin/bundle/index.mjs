@@ -3553,7 +3553,7 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
     }
     return propValues;
   });
-  const isObject2 = isObject;
+  const isObject3 = isObject;
   const catchall = def.catchall;
   let value;
   const memo3 = globalConfig.memoizer;
@@ -3561,7 +3561,7 @@ var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
   inst._zod.parse = (payload, ctx) => {
     value ?? (value = _normalized.value);
     const input2 = payload.value;
-    if (!isObject2(input2)) {
+    if (!isObject3(input2)) {
       payload.issues.push({
         expected: "object",
         code: "invalid_type",
@@ -3680,7 +3680,7 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     return doc.compile();
   };
   let fastpass;
-  const isObject2 = isObject;
+  const isObject3 = isObject;
   const jit = !globalConfig.jitless;
   const allowsEval2 = allowsEval;
   const fastEnabled = jit && allowsEval2.value;
@@ -3689,7 +3689,7 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
   inst._zod.parse = (payload, ctx) => {
     value ?? (value = _normalized.value);
     const input2 = payload.value;
-    if (!isObject2(input2)) {
+    if (!isObject3(input2)) {
       payload.issues.push({
         expected: "object",
         code: "invalid_type",
@@ -3988,7 +3988,7 @@ function handleIntersectionResults(result, left, right) {
   const unrecKeys = /* @__PURE__ */ new Map();
   let unrecIssue;
   const keyIssues = /* @__PURE__ */ new Map();
-  const collect = (iss, side) => {
+  const collect2 = (iss, side) => {
     let keys;
     if (iss.code === "unrecognized_keys" && !iss.path?.length) {
       unrecIssue ?? (unrecIssue = iss);
@@ -4009,11 +4009,11 @@ function handleIntersectionResults(result, left, right) {
     return true;
   };
   for (const iss of left.issues) {
-    if (!collect(iss, "l"))
+    if (!collect2(iss, "l"))
       result.issues.push(iss);
   }
   for (const iss of right.issues) {
-    if (!collect(iss, "r"))
+    if (!collect2(iss, "r"))
       result.issues.push(iss);
   }
   const bothKeys = [...unrecKeys].filter(([, f]) => f.l && f.r).map(([k]) => k);
@@ -12664,12 +12664,12 @@ function compileFn(schema, options) {
   doc.write(outputAccessor === null ? `return true;` : `return ${outputAccessor};`);
   const constantNames = ["INVALID", ...ctx.constants.keys()];
   const constantValues = [INVALID, ...ctx.constants.values()];
-  const code = doc.content.join("\n");
+  const code2 = doc.content.join("\n");
   const fullCode = options?.debug ? constantNames.length > 0 ? `// Constants: ${constantNames.join(", ")}
-${code}` : code : "";
+${code2}` : code2 : "";
   const F = Function;
   const factoryCode = `return (input) => {
-${code}
+${code2}
 }`;
   let fn;
   try {
@@ -15210,14 +15210,14 @@ function handleUnrepresentable(schema, ctx, json2, params, message) {
 function process2(schema, ctx, _params = { path: [], schemaPath: [] }) {
   var _a3;
   const def = schema._zod.def;
-  const seen = ctx.seen.get(schema);
-  if (seen) {
-    seen.count++;
+  const seen2 = ctx.seen.get(schema);
+  if (seen2) {
+    seen2.count++;
     const isCycle = _params.schemaPath.includes(schema);
     if (isCycle) {
-      seen.cycle = _params.path;
+      seen2.cycle = _params.path;
     }
-    return seen.schema;
+    return seen2.schema;
   }
   const result = { schema: {}, count: 1, cycle: void 0, path: _params.path };
   ctx.seen.set(schema, result);
@@ -15307,12 +15307,12 @@ function extractDefs(ctx, schema) {
     if (entry[1].schema.$ref) {
       return;
     }
-    const seen = entry[1];
+    const seen2 = entry[1];
     const { ref, defId } = makeURI(entry);
-    seen.def = { ...seen.schema };
+    seen2.def = { ...seen2.schema };
     if (defId)
-      seen.defId = defId;
-    const schema2 = seen.schema;
+      seen2.defId = defId;
+    const schema2 = seen2.schema;
     for (const key in schema2) {
       delete schema2[key];
     }
@@ -15320,16 +15320,16 @@ function extractDefs(ctx, schema) {
   };
   if (ctx.cycles === "throw") {
     for (const entry of ctx.seen.entries()) {
-      const seen = entry[1];
-      if (seen.cycle) {
-        throw new Error(`Cycle detected: #/${seen.cycle?.join("/")}/<root>
+      const seen2 = entry[1];
+      if (seen2.cycle) {
+        throw new Error(`Cycle detected: #/${seen2.cycle?.join("/")}/<root>
 
 Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.`);
       }
     }
   }
   for (const entry of ctx.seen.entries()) {
-    const seen = entry[1];
+    const seen2 = entry[1];
     if (schema === entry[0]) {
       extractToDef(entry);
       continue;
@@ -15346,11 +15346,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       extractToDef(entry);
       continue;
     }
-    if (seen.cycle) {
+    if (seen2.cycle) {
       extractToDef(entry);
       continue;
     }
-    if (seen.count > 1) {
+    if (seen2.count > 1) {
       if (ctx.reused === "ref") {
         extractToDef(entry);
         continue;
@@ -15413,7 +15413,7 @@ function foldObjects(members2) {
         const part = other.properties?.[key] ?? undeclaredConstraint(other);
         if (part === null || part === void 0)
           continue;
-        if (!parts.some((seen) => JSON.stringify(seen) === JSON.stringify(part)))
+        if (!parts.some((seen2) => JSON.stringify(seen2) === JSON.stringify(part)))
           parts.push(part);
       }
       const merged = parts.length === 1 ? parts[0] : foldObjects(parts) ?? { allOf: parts };
@@ -15431,7 +15431,7 @@ function foldObjects(members2) {
     const constraints = [];
     for (const object2 of objects) {
       const constraint = undeclaredConstraint(object2);
-      if (constraint && !constraints.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
+      if (constraint && !constraints.some((seen2) => JSON.stringify(seen2) === JSON.stringify(constraint)))
         constraints.push(constraint);
     }
     if (constraints.length === 1)
@@ -15473,13 +15473,13 @@ function finalize(ctx, schema) {
   if (!root)
     throw new Error("Unprocessed schema. This is a bug in Zod.");
   const flattenRef = (zodSchema) => {
-    const seen = ctx.seen.get(zodSchema);
-    if (seen.ref === null)
+    const seen2 = ctx.seen.get(zodSchema);
+    if (seen2.ref === null)
       return;
-    const schema2 = seen.def ?? seen.schema;
+    const schema2 = seen2.def ?? seen2.schema;
     const _cached = { ...schema2 };
-    const ref = seen.ref;
-    seen.ref = null;
+    const ref = seen2.ref;
+    seen2.ref = null;
     if (ref) {
       flattenRef(ref);
       const refSeen = ctx.seen.get(ref);
@@ -15531,7 +15531,7 @@ function finalize(ctx, schema) {
     ctx.override({
       zodSchema,
       jsonSchema: schema2,
-      path: seen.path ?? []
+      path: seen2.path ?? []
     });
   };
   if (!ctx.external || ctx.sharedEmitDoneFor !== ctx.external) {
@@ -15547,8 +15547,8 @@ function finalize(ctx, schema) {
       rewrite();
     if (ctx.intersections.length) {
       const carriers = /* @__PURE__ */ new Map();
-      for (const seen of ctx.seen.values()) {
-        for (const json2 of [seen.schema, seen.def]) {
+      for (const seen2 of ctx.seen.values()) {
+        for (const json2 of [seen2.schema, seen2.def]) {
           const allOf = json2?.allOf;
           if (!Array.isArray(allOf))
             continue;
@@ -15588,11 +15588,11 @@ function finalize(ctx, schema) {
   const defs = ctx.external?.defs ?? {};
   if (!ctx.external || ctx.sharedEmitDoneFor !== ctx.external) {
     for (const entry of ctx.seen.entries()) {
-      const seen = entry[1];
-      if (seen.def && seen.defId) {
-        if (seen.def.id === seen.defId)
-          delete seen.def.id;
-        assignProp(defs, seen.defId, seen.def);
+      const seen2 = entry[1];
+      if (seen2.def && seen2.defId) {
+        if (seen2.def.id === seen2.defId)
+          delete seen2.def.id;
+        assignProp(defs, seen2.defId, seen2.def);
       }
     }
   }
@@ -15685,9 +15685,9 @@ var createToJSONSchemaMethod = (schema, processors = {}) => (params) => {
   extractDefs(ctx, schema);
   return finalize(ctx, schema);
 };
-var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) => {
+var createStandardJSONSchemaMethod = (schema, io2, processors = {}) => (params) => {
   const { libraryOptions, target } = params ?? {};
-  const ctx = initializeContext({ ...libraryOptions ?? {}, target, io, processors });
+  const ctx = initializeContext({ ...libraryOptions ?? {}, target, io: io2, processors });
   process2(schema, ctx);
   extractDefs(ctx, schema);
   return finalize(ctx, schema);
@@ -16115,8 +16115,8 @@ function rewriteKeyNames(ctx) {
   }
   const rewrites = /* @__PURE__ */ new Map();
   for (const record2 of pendingRecords.get(ctx) ?? []) {
-    const seen = ctx.seen.get(record2);
-    const names = (seen?.def ?? seen?.schema)?.propertyNames;
+    const seen2 = ctx.seen.get(record2);
+    const names = (seen2?.def ?? seen2?.schema)?.propertyNames;
     if (!names || names === true || rewrites.has(names))
       continue;
     const rewritten = stringifyKeyNames(bySchema, names, /* @__PURE__ */ new Set());
@@ -16180,9 +16180,9 @@ var recordProcessor = (schema, ctx, _json, params) => {
 var nullableProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   const inner = process2(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
+  const seen2 = ctx.seen.get(schema);
   if (ctx.target === "openapi-3.0") {
-    seen.ref = def.innerType;
+    seen2.ref = def.innerType;
     json2.nullable = true;
   } else {
     json2.anyOf = [inner, { type: "null" }];
@@ -16191,8 +16191,8 @@ var nullableProcessor = (schema, ctx, json2, params) => {
 var nonoptionalProcessor = (schema, ctx, _json, params) => {
   const def = schema._zod.def;
   process2(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
 };
 var UNREPRESENTABLE_DEFAULT = /* @__PURE__ */ Symbol();
 function serializeDefaultValue(value, schema, ctx, json2, params) {
@@ -16211,8 +16211,8 @@ function serializeDefaultValue(value, schema, ctx, json2, params) {
 var defaultProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   process2(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
   const value = serializeDefaultValue(def.defaultValue, schema, ctx, json2, params);
   if (value !== UNREPRESENTABLE_DEFAULT)
     json2.default = value;
@@ -16220,8 +16220,8 @@ var defaultProcessor = (schema, ctx, json2, params) => {
 var prefaultProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   process2(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
   if (ctx.io !== "input")
     return;
   const value = serializeDefaultValue(def.defaultValue, schema, ctx, json2, params);
@@ -16231,8 +16231,8 @@ var prefaultProcessor = (schema, ctx, json2, params) => {
 var catchProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   process2(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
   let catchValue;
   try {
     catchValue = def.catchValue(void 0);
@@ -16247,33 +16247,33 @@ var pipeProcessor = (schema, ctx, _json, params) => {
   const inIsTransform = def.in._zod.traits.has("$ZodTransform");
   const innerType = ctx.io === "input" ? inIsTransform ? def.out : def.in : def.out;
   process2(innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = innerType;
 };
 var readonlyProcessor = (schema, ctx, json2, params) => {
   const def = schema._zod.def;
   process2(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
   json2.readOnly = true;
 };
 var promiseProcessor = (schema, ctx, _json, params) => {
   const def = schema._zod.def;
   process2(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
 };
 var optionalProcessor = (schema, ctx, _json, params) => {
   const def = schema._zod.def;
   process2(def.innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = def.innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = def.innerType;
 };
 var lazyProcessor = (schema, ctx, _json, params) => {
   const innerType = schema._zod.innerType;
   process2(innerType, ctx, params);
-  const seen = ctx.seen.get(schema);
-  seen.ref = innerType;
+  const seen2 = ctx.seen.get(schema);
+  seen2.ref = innerType;
 };
 var allProcessors = {
   string: stringProcessor,
@@ -19913,9 +19913,9 @@ var OAuthError = class OAuthError2 extends Error {
     if (typeof this !== "function") throw new TypeError("isInstance must be called on the class (e.g. `SdkError.isInstance(value)`); for callbacks use `v => SdkError.isInstance(v)`");
     return brandedHasInstance(this, value);
   }
-  constructor(code, message, errorUri) {
+  constructor(code2, message, errorUri) {
     super(message);
-    this.code = code;
+    this.code = code2;
     this.errorUri = errorUri;
     this.name = "OAuthError";
     stampErrorBrands(this, new.target);
@@ -19980,9 +19980,9 @@ var SdkError = class extends Error {
     if (typeof this !== "function") throw new TypeError("isInstance must be called on the class (e.g. `SdkError.isInstance(value)`); for callbacks use `v => SdkError.isInstance(v)`");
     return brandedHasInstance(this, value);
   }
-  constructor(code, message, data) {
+  constructor(code2, message, data) {
     super(message);
-    this.code = code;
+    this.code = code2;
     this.data = data;
     this.name = "SdkError";
     stampErrorBrands(this, new.target);
@@ -19992,8 +19992,8 @@ var SdkHttpError = class extends SdkError {
   static {
     Object.defineProperty(this, "mcpBrand", { value: "mcp.SdkHttpError" });
   }
-  constructor(code, message, data) {
-    super(code, message, data);
+  constructor(code2, message, data) {
+    super(code2, message, data);
     this.name = "SdkHttpError";
   }
   get status() {
@@ -21224,7 +21224,7 @@ var rev2025Codec = {
       } : t)
     };
   },
-  encodeErrorCode: (code) => code === -32002 ? -32602 : code,
+  encodeErrorCode: (code2) => code2 === -32002 ? -32602 : code2,
   checkInboundEnvelope: (_material) => void 0
 };
 function build() {
@@ -22177,9 +22177,9 @@ var ProtocolError = class ProtocolError2 extends Error {
     if (typeof this !== "function") throw new TypeError("isInstance must be called on the class (e.g. `SdkError.isInstance(value)`); for callbacks use `v => SdkError.isInstance(v)`");
     return brandedHasInstance(this, value);
   }
-  constructor(code, message, data) {
+  constructor(code2, message, data) {
     super(message);
-    this.code = code;
+    this.code = code2;
     this.data = data;
     this.name = "ProtocolError";
     stampErrorBrands(this, new.target);
@@ -22187,27 +22187,27 @@ var ProtocolError = class ProtocolError2 extends Error {
   /**
   * Factory method to create the appropriate error type based on the error code and data
   */
-  static fromError(code, message, data) {
-    if (code === ProtocolErrorCode.UrlElicitationRequired && data) {
+  static fromError(code2, message, data) {
+    if (code2 === ProtocolErrorCode.UrlElicitationRequired && data) {
       const errorData = data;
       if (errorData.elicitations) return new UrlElicitationRequiredError(errorData.elicitations, message);
     }
-    if (code === ProtocolErrorCode.UnsupportedProtocolVersion && data) {
+    if (code2 === ProtocolErrorCode.UnsupportedProtocolVersion && data) {
       const errorData = data;
       if (Array.isArray(errorData.supported) && typeof errorData.requested === "string") return new UnsupportedProtocolVersionError({
         supported: errorData.supported,
         requested: errorData.requested
       }, message);
     }
-    if (code === ProtocolErrorCode.InvalidParams || code === ProtocolErrorCode.ResourceNotFound) {
+    if (code2 === ProtocolErrorCode.InvalidParams || code2 === ProtocolErrorCode.ResourceNotFound) {
       const errorData = data;
-      if (typeof errorData?.uri === "string" && (code === ProtocolErrorCode.ResourceNotFound || Object.keys(errorData).length === 1)) return new ResourceNotFoundError(errorData.uri, message);
+      if (typeof errorData?.uri === "string" && (code2 === ProtocolErrorCode.ResourceNotFound || Object.keys(errorData).length === 1)) return new ResourceNotFoundError(errorData.uri, message);
     }
-    if (code === ProtocolErrorCode.MissingRequiredClientCapability && data) {
+    if (code2 === ProtocolErrorCode.MissingRequiredClientCapability && data) {
       const errorData = data;
       if (errorData.requiredCapabilities !== null && typeof errorData.requiredCapabilities === "object" && !Array.isArray(errorData.requiredCapabilities)) return new MissingRequiredClientCapabilityError({ requiredCapabilities: errorData.requiredCapabilities }, message);
     }
-    return new ProtocolError2(code, message, data);
+    return new ProtocolError2(code2, message, data);
   }
 };
 var ResourceNotFoundError = class extends ProtocolError {
@@ -22563,7 +22563,7 @@ var rev2026Codec = {
   encodeResult(method, result, serverInfo) {
     return stampServerInfoMeta(fillCacheFields(method, stampResultType(method, enforceDeletedFields(method, result))), serverInfo);
   },
-  encodeErrorCode: (code) => code === -32002 ? -32602 : code,
+  encodeErrorCode: (code2) => code2 === -32002 ? -32602 : code2,
   checkInboundEnvelope(material) {
     if (material.envelope === void 0) return "Request is missing the required _meta envelope for protocol revision 2026-07-28 (io.modelcontextprotocol/protocolVersion, io.modelcontextprotocol/clientCapabilities)";
     const parsed = buildSchemas2026().RequestMetaEnvelopeSchema.safeParse(material.envelope);
@@ -23025,10 +23025,10 @@ function isStandardSchema(schema) {
 }
 var warnedZodFallback = false;
 var JSON_SCHEMA_CONVERSION_TARGET = "draft-2020-12";
-function standardSchemaToJsonSchema(schema, io = "input") {
+function standardSchemaToJsonSchema(schema, io2 = "input") {
   const std = schema["~standard"];
   let result;
-  if (std.jsonSchema) result = std.jsonSchema[io]({ target: JSON_SCHEMA_CONVERSION_TARGET });
+  if (std.jsonSchema) result = std.jsonSchema[io2]({ target: JSON_SCHEMA_CONVERSION_TARGET });
   else if (std.vendor === "zod") {
     if (!("_zod" in schema)) throw new Error("Schema appears to be from zod 3, which the SDK cannot convert to JSON Schema. Upgrade to zod >=4.2.0, or wrap your JSON Schema with fromJsonSchema().");
     if (!warnedZodFallback) {
@@ -23037,10 +23037,10 @@ function standardSchemaToJsonSchema(schema, io = "input") {
     }
     result = toJSONSchema(schema, {
       target: JSON_SCHEMA_CONVERSION_TARGET,
-      io
+      io: io2
     });
   } else throw new Error(`Schema library "${std.vendor}" does not implement StandardJSONSchemaV1 (\`~standard.jsonSchema\`). Upgrade to a version that does, or wrap your JSON Schema with fromJsonSchema().`);
-  if (io === "output") {
+  if (io2 === "output") {
     if (result.type !== void 0) return result;
     return isProvablyObjectShapedRoot(result) ? {
       type: "object",
@@ -23837,12 +23837,12 @@ var Protocol = class {
       return;
     }
     const capturedTransport = this._transport;
-    const sendErrorResponse = (code, message, data) => {
+    const sendErrorResponse = (code2, message, data) => {
       const errorResponse = {
         jsonrpc: "2.0",
         id: request.id,
         error: {
-          code,
+          code: code2,
           message,
           ...data !== void 0 && { data }
         }
@@ -24536,9 +24536,9 @@ var require_code$1 = /* @__PURE__ */ __commonJSMin(((exports) => {
   };
   exports.Name = Name;
   var _Code = class extends _CodeOrName {
-    constructor(code) {
+    constructor(code2) {
       super();
-      this._items = typeof code === "string" ? [code] : code;
+      this._items = typeof code2 === "string" ? [code2] : code2;
     }
     toString() {
       return this.str;
@@ -24563,13 +24563,13 @@ var require_code$1 = /* @__PURE__ */ __commonJSMin(((exports) => {
   exports._Code = _Code;
   exports.nil = new _Code("");
   function _(strs, ...args) {
-    const code = [strs[0]];
+    const code2 = [strs[0]];
     let i = 0;
     while (i < args.length) {
-      addCodeArg(code, args[i]);
-      code.push(strs[++i]);
+      addCodeArg(code2, args[i]);
+      code2.push(strs[++i]);
     }
-    return new _Code(code);
+    return new _Code(code2);
   }
   exports._ = _;
   const plus = new _Code("+");
@@ -24585,10 +24585,10 @@ var require_code$1 = /* @__PURE__ */ __commonJSMin(((exports) => {
     return new _Code(expr);
   }
   exports.str = str;
-  function addCodeArg(code, arg) {
-    if (arg instanceof _Code) code.push(...arg._items);
-    else if (arg instanceof Name) code.push(arg);
-    else code.push(interpolate(arg));
+  function addCodeArg(code2, arg) {
+    if (arg instanceof _Code) code2.push(...arg._items);
+    else if (arg instanceof Name) code2.push(arg);
+    else code2.push(interpolate(arg));
   }
   exports.addCodeArg = addCodeArg;
   function optimize(expr) {
@@ -24758,7 +24758,7 @@ var require_scope = /* @__PURE__ */ __commonJSMin(((exports) => {
       }, usedValues, getCode);
     }
     _reduceValues(values, valueCode, usedValues = {}, getCode) {
-      let code = code_1.nil;
+      let code2 = code_1.nil;
       for (const prefix in values) {
         const vs = values[prefix];
         if (!vs) continue;
@@ -24769,13 +24769,13 @@ var require_scope = /* @__PURE__ */ __commonJSMin(((exports) => {
           let c = valueCode(name);
           if (c) {
             const def = this.opts.es5 ? exports.varKinds.var : exports.varKinds.const;
-            code = (0, code_1._)`${code}${def} ${name} = ${c};${this.opts._n}`;
-          } else if (c = getCode === null || getCode === void 0 ? void 0 : getCode(name)) code = (0, code_1._)`${code}${c}${this.opts._n}`;
+            code2 = (0, code_1._)`${code2}${def} ${name} = ${c};${this.opts._n}`;
+          } else if (c = getCode === null || getCode === void 0 ? void 0 : getCode(name)) code2 = (0, code_1._)`${code2}${c}${this.opts._n}`;
           else throw new ValueError(name);
           nameSet.set(name, UsedValueState.Completed);
         });
       }
-      return code;
+      return code2;
     }
   };
   exports.ValueScope = ValueScope;
@@ -24961,9 +24961,9 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
     }
   };
   var AnyCode = class extends Node {
-    constructor(code) {
+    constructor(code2) {
       super();
-      this.code = code;
+      this.code = code2;
     }
     render({ _n }) {
       return `${this.code};` + _n;
@@ -24985,7 +24985,7 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
       this.nodes = nodes;
     }
     render(opts) {
-      return this.nodes.reduce((code, n2) => code + n2.render(opts), "");
+      return this.nodes.reduce((code2, n2) => code2 + n2.render(opts), "");
     }
     optimizeNodes() {
       const { nodes } = this;
@@ -25029,9 +25029,9 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
       this.condition = condition;
     }
     render(opts) {
-      let code = `if(${this.condition})` + super.render(opts);
-      if (this.else) code += "else " + this.else.render(opts);
-      return code;
+      let code2 = `if(${this.condition})` + super.render(opts);
+      if (this.else) code2 += "else " + this.else.render(opts);
+      return code2;
     }
     optimizeNodes() {
       super.optimizeNodes();
@@ -25142,10 +25142,10 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
   Return.kind = "return";
   var Try = class extends BlockNode {
     render(opts) {
-      let code = "try" + super.render(opts);
-      if (this.catch) code += this.catch.render(opts);
-      if (this.finally) code += this.finally.render(opts);
-      return code;
+      let code2 = "try" + super.render(opts);
+      if (this.catch) code2 += this.catch.render(opts);
+      if (this.finally) code2 += this.finally.render(opts);
+      return code2;
     }
     optimizeNodes() {
       var _a3, _b;
@@ -25247,17 +25247,17 @@ var require_codegen = /* @__PURE__ */ __commonJSMin(((exports) => {
       return this;
     }
     object(...keyValues) {
-      const code = ["{"];
+      const code2 = ["{"];
       for (const [key, value] of keyValues) {
-        if (code.length > 1) code.push(",");
-        code.push(key);
+        if (code2.length > 1) code2.push(",");
+        code2.push(key);
         if (key !== value || this.opts.es5) {
-          code.push(":");
-          (0, code_1.addCodeArg)(code, value);
+          code2.push(":");
+          (0, code_1.addCodeArg)(code2, value);
         }
       }
-      code.push("}");
-      return new code_1._Code(code);
+      code2.push("}");
+      return new code_1._Code(code2);
     }
     if(condition, thenBody, elseBody) {
       this._blockNode(new If(condition));
@@ -27194,18 +27194,18 @@ var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module) => {
   const isIPv4 = RegExp.prototype.test.bind(/^(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]\d|\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]\d|\d)$/u);
   function stringArrayToHexStripped(input2) {
     let acc = "";
-    let code = 0;
+    let code2 = 0;
     let i = 0;
     for (i = 0; i < input2.length; i++) {
-      code = input2[i].charCodeAt(0);
-      if (code === 48) continue;
-      if (!(code >= 48 && code <= 57 || code >= 65 && code <= 70 || code >= 97 && code <= 102)) return "";
+      code2 = input2[i].charCodeAt(0);
+      if (code2 === 48) continue;
+      if (!(code2 >= 48 && code2 <= 57 || code2 >= 65 && code2 <= 70 || code2 >= 97 && code2 <= 102)) return "";
       acc += input2[i];
       break;
     }
     for (i += 1; i < input2.length; i++) {
-      code = input2[i].charCodeAt(0);
-      if (!(code >= 48 && code <= 57 || code >= 65 && code <= 70 || code >= 97 && code <= 102)) return "";
+      code2 = input2[i].charCodeAt(0);
+      if (!(code2 >= 48 && code2 <= 57 || code2 >= 65 && code2 <= 70 || code2 >= 97 && code2 <= 102)) return "";
       acc += input2[i];
     }
     return acc;
@@ -29650,11 +29650,11 @@ var require_format$2 = /* @__PURE__ */ __commonJSMin(((exports) => {
           }
         }
         function getFormat(fmtDef) {
-          const code = fmtDef instanceof RegExp ? (0, codegen_1.regexpCode)(fmtDef) : opts.code.formats ? (0, codegen_1._)`${opts.code.formats}${(0, codegen_1.getProperty)(schema)}` : void 0;
+          const code2 = fmtDef instanceof RegExp ? (0, codegen_1.regexpCode)(fmtDef) : opts.code.formats ? (0, codegen_1._)`${opts.code.formats}${(0, codegen_1.getProperty)(schema)}` : void 0;
           const fmt = gen.scopeValue("formats", {
             key: schema,
             ref: fmtDef,
-            code
+            code: code2
           });
           if (typeof fmtDef == "object" && !(fmtDef instanceof RegExp)) return [
             fmtDef.type || "string",
@@ -33268,11 +33268,11 @@ function serveStdio(factory, options = {}) {
     } catch {
     }
   };
-  const writeErrorResponse = (id, code, message, data) => wire.send({
+  const writeErrorResponse = (id, code2, message, data) => wire.send({
     jsonrpc: "2.0",
     id,
     error: {
-      code,
+      code: code2,
       message,
       ...data !== void 0 && { data }
     }
@@ -34700,14 +34700,14 @@ function parseDigits(str) {
   if (isNaN(value)) {
     value = "";
     for (let i = 0; i < str.length; i++) {
-      const code = str.charCodeAt(i);
+      const code2 = str.charCodeAt(i);
       if (str[i].search(numberingSystems.hanidec) !== -1) {
         value += hanidecChars.indexOf(str[i]);
       } else {
         for (const key in numberingSystemsUTF16) {
           const [min, max] = numberingSystemsUTF16[key];
-          if (code >= min && code <= max) {
-            value += code - min;
+          if (code2 >= min && code2 <= max) {
+            value += code2 - min;
           }
         }
       }
@@ -40041,128 +40041,664 @@ function friendlyDateTime(dateTimeish) {
 }
 
 // src/state.ts
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { renameSync as renameSync2 } from "node:fs";
+
+// src/settings.ts
+var RETENTION = {
+  TIME_MCP_RETENTION_DAYS: { def: 30, max: 36500 },
+  TIME_MCP_MAX_RECORDS: { def: 1e4, max: 1e6 }
+};
+function positive(name) {
+  const { def, max } = RETENTION[name];
+  const n2 = Number(process.env[name]?.trim() || NaN);
+  if (!Number.isFinite(n2) || n2 < 1) return def;
+  return Math.min(max, Math.floor(n2));
+}
+function retentionSettings() {
+  return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
+}
+
+// src/store.ts
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeSync
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+var SETTINGS = {
+  TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
+  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 }
+};
+function setting(name) {
+  const { def, min, max } = SETTINGS[name];
+  const raw = process.env[name]?.trim();
+  if (!raw) return def;
+  const n2 = Number(raw);
+  if (!Number.isFinite(n2) || n2 <= 0) {
+    process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number of milliseconds; using ${def}
+`);
+    return def;
+  }
+  return Math.min(max, Math.max(min, n2));
+}
+var KEEP = 4;
+var seen = /* @__PURE__ */ new Map();
+function unchangedFor(key, text) {
+  const now3 = performance.now();
+  const s2 = seen.get(key);
+  if (!s2 || s2.text !== text) {
+    if (seen.size > 1e3) seen.clear();
+    seen.set(key, { text, since: now3 });
+    return 0;
+  }
+  return now3 - s2.since;
+}
+var STALL_LIMIT = 64;
+var STALL_AGE_MS = 12e4;
+function stalled(dir, mark, r, top) {
+  return r < top - STALL_LIMIT && unchangedFor(tmpPath(dir, mark.pid, mark.id), "tmp") > STALL_AGE_MS;
+}
+var RETRY_DELAYS_MS = [2, 5, 10, 20, 40, 80, 150, 300, 700];
+var TRANSIENT = /* @__PURE__ */ new Set(["EBUSY", "EPERM", "EACCES"]);
+var REV_RE = /^state\.r([1-9]\d{0,14})\.json$/;
+var CLAIM_RE = /^state\.r([1-9]\d{0,14})\.claim$/;
+var TMP_RE = /^state\.t(\d+)-([0-9a-f]{24})\.json$/;
+function stateDir() {
+  const fromEnv = process.env.TIME_MCP_STATE_DIR?.trim();
+  return fromEnv ? fromEnv : join(homedir(), ".time-mcp");
+}
+var mirrorPath = (dir) => join(dir, "state.json");
+var revPath = (dir, n2) => join(dir, `state.r${n2}.json`);
+var tmpPath = (dir, pid, id) => join(dir, `state.t${pid}-${id}.json`);
+var code = (err) => err.code ?? "";
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+var pausedAt = /* @__PURE__ */ new Set();
+function pausePoint(point) {
+  const spec = process.env.TIME_MCP_TEST_PAUSE;
+  if (!spec) return;
+  const colon = spec.indexOf(":");
+  const points = spec.slice(0, colon).split("+");
+  if (!points.includes(point)) return;
+  let file2 = spec.slice(colon + 1);
+  if (points.length > 1) {
+    if (pausedAt.has(point)) return;
+    pausedAt.add(point);
+    file2 = `${file2}-${point}`;
+  }
+  const fd = openSync(`${file2}.at`, "w");
+  closeSync(fd);
+  while (!existsSync(`${file2}.go`)) sleepSync(5);
+}
+function listRevs(dir) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch (err) {
+    if (code(err) === "ENOENT") return [];
+    throw err;
+  }
+  return numbersOf(names, REV_RE);
+}
+function numbersOf(names, re) {
+  const out = [];
+  for (const name of names) {
+    const m = re.exec(name);
+    if (m) out.push(Number(m[1]));
+  }
+  return out.sort((a, b) => a - b);
+}
+function readText(path) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (err) {
+      if (code(err) === "ENOENT") return null;
+      if (TRANSIENT.has(code(err)) && attempt < RETRY_DELAYS_MS.length) {
+        sleepSync(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      throw new Error(`Cannot read the state file ${path} (${code(err) || err.message}); nothing was changed`, { cause: err });
+    }
+  }
+}
+var isObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+function markOf(doc) {
+  const m = isObject2(doc) ? doc.revision : void 0;
+  if (!isObject2(m)) return null;
+  const { n: n2, id, parent, pid } = m;
+  if (typeof n2 !== "number" || typeof id !== "string" || typeof parent !== "string" || typeof pid !== "number") return null;
+  return { n: n2, id, parent, pid };
+}
+function parseDoc(text) {
+  try {
+    const v = JSON.parse(text);
+    return isObject2(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+function headOf(text, n2) {
+  const doc = parseDoc(text);
+  const mark = markOf(doc);
+  return doc && mark && mark.n === n2 ? { n: n2, id: mark.id, doc } : null;
+}
+function readHead(dir, repair = false) {
+  for (let pass = 0; ; pass++) {
+    const revs = listRevs(dir);
+    let gone = false;
+    const damaged = [];
+    let head = null;
+    for (let i = revs.length - 1; i >= 0; i--) {
+      const text = readText(revPath(dir, revs[i]));
+      if (text === null) {
+        gone = true;
+        break;
+      }
+      head = headOf(text, revs[i]);
+      if (head) break;
+      damaged.push(revs[i]);
+    }
+    if (!gone) {
+      if (!repair || damaged.length === 0 || setAside(dir, damaged)) return head;
+    } else if (pass > 100) {
+      throw new Error(`The revisions in ${dir} change too fast to read; nothing was changed`);
+    }
+  }
+}
+function setAside(dir, damaged) {
+  sleepSync(50);
+  for (const n2 of damaged) {
+    const text = readText(revPath(dir, n2));
+    if (text !== null && headOf(text, n2)) return false;
+  }
+  for (const n2 of damaged) {
+    const to = `${revPath(dir, n2)}.damaged-${randomBytes(6).toString("hex")}`;
+    try {
+      renameSync(revPath(dir, n2), to);
+      process.stderr.write(`time-mcp: revision ${n2} does not parse (a crash before it reached the disk, or an edit); it is kept as ${to}
+`);
+    } catch (err) {
+      if (code(err) !== "ENOENT") throw err;
+    }
+  }
+  return true;
+}
+function processAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return code(err) === "EPERM";
+  }
+}
+function removeQuietly(path) {
+  try {
+    unlinkSync(path);
+  } catch {
+  }
+}
+function writeNew(path, text, flush = false) {
+  const fd = openSync(path, "wx");
+  try {
+    const bytes = Buffer.from(text, "utf8");
+    for (let off = 0; off < bytes.length; ) off += writeSync(fd, bytes, off, bytes.length - off);
+    if (flush) fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+var durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
+var io = { writeNew, rename: renameSync };
+var claimPath = (dir, n2) => join(dir, `state.r${n2}.claim`);
+var CLAIM_STALE_MS = 1e4;
+var CLAIM_PID_GRACE_MS = 2e3;
+function claimLive(dir, n2) {
+  let text;
+  try {
+    text = readText(claimPath(dir, n2));
+  } catch {
+    return true;
+  }
+  if (text === null) return false;
+  const pid = Number(text.split(" ")[0]);
+  const age = unchangedFor(claimPath(dir, n2), text);
+  return Number.isInteger(pid) && pid > 0 ? processAlive(pid) && age < CLAIM_STALE_MS : age < CLAIM_PID_GRACE_MS;
+}
+function claimByRename(dir, n2) {
+  for (let m = n2; ; m++) {
+    try {
+      io.writeNew(claimPath(dir, m), `${process.pid} ${randomBytes(6).toString("hex")}`);
+      let stale = existsSync(revPath(dir, m));
+      for (let k = n2; k < m && !stale; k++) stale = existsSync(revPath(dir, k)) || claimLive(dir, k);
+      if (!stale) return m;
+      removeQuietly(claimPath(dir, m));
+      return null;
+    } catch (err) {
+      if (TRANSIENT.has(code(err))) return null;
+      if (code(err) !== "EEXIST") throw err;
+    }
+    if (existsSync(revPath(dir, m)) || claimLive(dir, m)) return null;
+    pausePoint("skipped");
+  }
+}
+function isCommitted(dir, n2, id, deadline) {
+  for (; ; ) {
+    const names = readdirSync(dir);
+    const revs = numbersOf(names, REV_RE);
+    const next = revs.find((r) => r > n2);
+    if (next === void 0) {
+      const waiting = numbersOf(names, CLAIM_RE).filter((c) => c > n2 && !revs.includes(c) && claimLive(dir, c));
+      if (waiting.length === 0) return true;
+    } else {
+      const text = readText(revPath(dir, next));
+      const above = text === null ? void 0 : headOf(text, next);
+      if (above !== void 0) return markOf(above?.doc)?.parent === id;
+      continue;
+    }
+    if (performance.now() > deadline) throw new Error(`A writer of ${dir} does not finish; the result of this change is unknown`);
+    sleepSync(5);
+  }
+}
+function commit(dir, base, body, foreignText, deadline) {
+  mkdirSync(dir, { recursive: true });
+  let n2 = (base?.n ?? 0) + 1;
+  const id = randomBytes(12).toString("hex");
+  const textFor = (k) => JSON.stringify({ ...body, revision: { n: k, id, parent: base?.id ?? "", pid: process.pid } }, null, 2);
+  const tmp = tmpPath(dir, process.pid, id);
+  let mine = false;
+  let taken = false;
+  let claimed = null;
+  try {
+    writeNew(tmp, "");
+    pausePoint("temp");
+    const m = claimByRename(dir, n2);
+    if (m === null) return false;
+    claimed = m;
+    n2 = m;
+    const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
+    try {
+      writeNew(copy, textFor(n2), durable());
+      pausePoint("claimed");
+      try {
+        renameRetry(copy, revPath(dir, n2));
+        taken = true;
+      } catch (err) {
+        if (!TRANSIENT.has(code(err))) throw err;
+      }
+    } finally {
+      removeQuietly(copy);
+    }
+    if (!taken) return false;
+    pausePoint("renamed");
+    mine = isCommitted(dir, n2, id, deadline);
+    if (!mine) removeQuietly(revPath(dir, n2));
+    return mine;
+  } finally {
+    if (claimed !== null && !mine && !existsSync(revPath(dir, claimed))) removeQuietly(claimPath(dir, claimed));
+    if (mine) afterCommit(dir, n2, foreignText);
+    removeQuietly(tmp);
+    if (mine) collect(dir);
+  }
+}
+var turnPath = (dir) => join(dir, "state.turn");
+var myTurn = null;
+function takeTurn(dir) {
+  const text = `${process.pid} ${randomBytes(6).toString("hex")}`;
+  try {
+    writeNew(turnPath(dir), text);
+    myTurn = text;
+    return true;
+  } catch {
+    return false;
+  }
+}
+function otherHasTurn(dir, maxAgeMs) {
+  let text;
+  try {
+    text = readFileSync(turnPath(dir), "utf8");
+  } catch {
+    return false;
+  }
+  const pid = Number(text.split(" ")[0]);
+  if (pid === process.pid) return false;
+  if (processAlive(pid) && unchangedFor(turnPath(dir), text) < maxAgeMs) return true;
+  removeQuietly(turnPath(dir));
+  return false;
+}
+function releaseTurn(dir) {
+  try {
+    if (myTurn !== null && readFileSync(turnPath(dir), "utf8") === myTurn) unlinkSync(turnPath(dir));
+  } catch {
+  }
+  myTurn = null;
+}
+function renameRetry(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      io.rename(from, to);
+      return;
+    } catch (err) {
+      if (!TRANSIENT.has(code(err)) || attempt >= RETRY_DELAYS_MS.length) throw err;
+      sleepSync(RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+function writeMirror(dir, n2, foreignText) {
+  for (let pass = 0; pass < 5; pass++) {
+    const current = readText(mirrorPath(dir));
+    if (current !== null && current !== foreignText && !markOf(parseDoc(current))) {
+      process.stderr.write(`time-mcp: ${mirrorPath(dir)} was changed by another program; the next change merges it
+`);
+      return;
+    }
+    const text = readText(revPath(dir, n2));
+    if (text === null) return;
+    const tmp = join(dir, `state.m${process.pid}-${randomBytes(12).toString("hex")}.json`);
+    try {
+      writeNew(tmp, text);
+      renameRetry(tmp, mirrorPath(dir));
+    } finally {
+      removeQuietly(tmp);
+    }
+    const top = listRevs(dir).at(-1) ?? n2;
+    if (top <= n2) return;
+    n2 = top;
+  }
+}
+function afterCommit(dir, n2, foreignText) {
+  try {
+    pausePoint("committed");
+    writeMirror(dir, n2, foreignText);
+  } catch (err) {
+    process.stderr.write(`time-mcp: the change is saved, but the copy ${mirrorPath(dir)} was not updated (${err.message})
+`);
+  }
+}
+var MTMP_RE = /^state\.m(\d+)-[0-9a-f]{24}\.json$/;
+function collect(dir) {
+  try {
+    const revs = listRevs(dir);
+    const top = revs.at(-1) ?? 0;
+    const limit = top - KEEP;
+    let lowest = top;
+    for (const r of revs) {
+      lowest = r;
+      if (r >= limit) break;
+      const text = readText(revPath(dir, r));
+      if (text === null) continue;
+      const mark = markOf(parseDoc(text));
+      if (mark && existsSync(tmpPath(dir, mark.pid, mark.id)) && !stalled(dir, mark, r, top)) {
+        if (processAlive(mark.pid)) break;
+        unlinkSync(tmpPath(dir, mark.pid, mark.id));
+      }
+      pausePoint("removal");
+      unlinkSync(revPath(dir, r));
+    }
+    const names = readdirSync(dir);
+    for (const c of numbersOf(names, CLAIM_RE)) if (c < lowest) removeQuietly(claimPath(dir, c));
+    for (const name of names) {
+      const pid = TMP_RE.exec(name)?.[1] ?? MTMP_RE.exec(name)?.[1];
+      if (pid && !processAlive(Number(pid))) removeQuietly(join(dir, name));
+    }
+  } catch {
+  }
+}
+
+// src/state.ts
+var Timestamp = external_exports.string().refine((v) => DateTime.fromISO(v).isValid, "not an ISO 8601 timestamp");
 var TimerRecordSchema = external_exports.object({
   label: external_exports.string().nullable(),
-  started_at: external_exports.string().min(1),
-  expires_at: external_exports.string().min(1),
-  cancelled_at: external_exports.string().nullable(),
-  notified_at: external_exports.string().nullable().optional()
+  started_at: Timestamp,
+  expires_at: Timestamp,
+  cancelled_at: Timestamp.nullable(),
+  notified_at: Timestamp.nullable().optional()
 });
 var StopwatchRecordSchema = external_exports.object({
   label: external_exports.string().nullable(),
-  started_at: external_exports.string().min(1),
-  stopped_at: external_exports.string().nullable()
+  started_at: Timestamp,
+  stopped_at: Timestamp.nullable()
 });
 var AlarmRecordSchema = external_exports.object({
   label: external_exports.string().nullable(),
-  fires_at: external_exports.string().min(1),
-  cancelled_at: external_exports.string().nullable(),
-  notified_at: external_exports.string().nullable().optional()
+  fires_at: Timestamp,
+  cancelled_at: Timestamp.nullable(),
+  notified_at: Timestamp.nullable().optional()
 });
-var DEFAULT_STATE_KEYS = ["timers", "stopwatches", "alarms"];
+var KINDS = ["timers", "stopwatches", "alarms"];
+var ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+function isValidId(id) {
+  return ID_RE.test(id) && !(id in Object.prototype);
+}
+function emptyMap() {
+  return /* @__PURE__ */ Object.create(null);
+}
+function getRecord(map2, id) {
+  return isValidId(id) && Object.hasOwn(map2, id) ? map2[id] : void 0;
+}
 function defaultState() {
-  return { timers: {}, stopwatches: {}, alarms: {} };
+  return { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() };
 }
-function parseRecords(raw, schema, kind) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const out = {};
+var unparsedOf = /* @__PURE__ */ new WeakMap();
+var SCHEMAS = {
+  timers: TimerRecordSchema,
+  stopwatches: StopwatchRecordSchema,
+  alarms: AlarmRecordSchema
+};
+function parseRecords(raw, kind, live, kept) {
+  if (!isPlainObject3(raw)) return;
   for (const [id, val] of Object.entries(raw)) {
-    const result = schema.safeParse(val);
-    if (result.success) {
-      out[id] = result.data;
-    } else {
-      process.stderr.write(
-        `time-mcp: dropped malformed ${kind} record '${id}': ${result.error.message}
-`
-      );
+    const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
+    if (result?.success) {
+      live[id] = result.data;
+      continue;
     }
+    kept[id] = val;
+    const reason = result ? result.error.message : "invalid id";
+    process.stderr.write(
+      `time-mcp: malformed ${kind} record ${JSON.stringify(id)} is kept unchanged in the state file and not shown (${reason})
+`
+    );
   }
-  return out;
-}
-function stateDir() {
-  return process.env.TIME_MCP_STATE_DIR ?? join(homedir(), ".time-mcp");
 }
 function stateFile() {
-  return join(stateDir(), "state.json");
+  return mirrorPath(stateDir());
 }
 function makeId() {
-  return randomBytes(6).toString("base64url");
-}
-async function loadState() {
-  const path = stateFile();
-  let raw;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch {
-    return defaultState();
+  for (; ; ) {
+    const id = randomBytes2(6).toString("base64url");
+    if (!/^\d+$/.test(id)) return id;
   }
+}
+var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+var isPlainObject3 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+function wrongShape(parsed) {
+  if (!isPlainObject3(parsed)) return "the top level is not an object";
+  for (const kind of KINDS) {
+    if (Object.hasOwn(parsed, kind) && !isPlainObject3(parsed[kind])) return `'${kind}' is not an object`;
+  }
+  return null;
+}
+async function loadState(opts = {}) {
+  return readCurrent(opts.recoverCorrupt ?? false).state;
+}
+var FORMAT = 1;
+function readCurrent(recoverCorrupt) {
+  const dir = stateDir();
+  const head = readHead(dir, recoverCorrupt);
+  const raw = readText(stateFile());
+  const foreign = raw !== null && !(head && markOf(parseLoose(raw)));
+  const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
+  const format = head?.doc.format;
+  if (typeof format === "number" && format > FORMAT) {
+    throw new Error(`The state in ${dir} has format ${format}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
+  }
+  const state = head ? fromDoc(head.doc) : foreignState ?? defaultState();
+  if (head && foreignState) {
+    process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
+    mergeInto(state, foreignState);
+  }
+  return { state, base: head && { n: head.n, id: head.id }, foreignText: foreign ? raw : null };
+}
+function parseLoose(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+function mergeInto(into, from) {
+  for (const kind of KINDS) {
+    const target = into[kind];
+    for (const [id, rec] of Object.entries(from[kind])) {
+      const have = target[id];
+      if (!have) {
+        target[id] = rec;
+        continue;
+      }
+      for (const [k, v] of Object.entries(rec)) if (have[k] == null && v != null) have[k] = v;
+    }
+    const keptFrom = unparsedOf.get(from)?.records[kind];
+    const keptInto = unparsedOf.get(into)?.records[kind];
+    if (keptFrom && keptInto) {
+      for (const [id, v] of Object.entries(keptFrom)) if (!Object.hasOwn(keptInto, id)) keptInto[id] = v;
+    }
+  }
+}
+function parseFile(raw, recoverCorrupt) {
+  const path = stateFile();
   let parsed;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw.charCodeAt(0) === 65279 ? raw.slice(1) : raw);
+    const shapeError = wrongShape(parsed);
+    if (shapeError) throw new Error(shapeError);
   } catch (err) {
+    const why = err.message;
+    if (!recoverCorrupt) {
+      process.stderr.write(`time-mcp: state.json failed to parse; showing an empty state (${why})
+`);
+      return null;
+    }
     const backup = `${path}.corrupted.${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
     try {
-      renameSync(path, backup);
-    } catch {
+      renameSync2(path, backup);
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+      return null;
     }
-    process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${err.message})
+    process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})
 `);
-    return defaultState();
+    return null;
   }
+  return fromDoc(parsed);
+}
+function fromDoc(p) {
   const out = defaultState();
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-    const p = parsed;
-    out.timers = parseRecords(p[DEFAULT_STATE_KEYS[0]], TimerRecordSchema, "timer");
-    out.stopwatches = parseRecords(p[DEFAULT_STATE_KEYS[1]], StopwatchRecordSchema, "stopwatch");
-    out.alarms = parseRecords(p[DEFAULT_STATE_KEYS[2]], AlarmRecordSchema, "alarm");
+  const kept = { records: { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() }, extra: emptyMap() };
+  for (const kind of KINDS) {
+    parseRecords(Object.hasOwn(p, kind) ? p[kind] : void 0, kind, out[kind], kept.records[kind]);
+  }
+  for (const [key, val] of Object.entries(p)) {
+    if (!KINDS.includes(key) && key !== "revision" && key !== "format") kept.extra[key] = val;
+  }
+  unparsedOf.set(out, kept);
+  return out;
+}
+function finishedAt(kind, r) {
+  const str = (v) => typeof v === "string" ? v : null;
+  if (kind === "stopwatches") return str(r.stopped_at);
+  return str(r.cancelled_at) ?? str(kind === "timers" ? r.expires_at : r.fires_at);
+}
+function pruneFinished(state, now3) {
+  const limit = now3 - retentionSettings().retentionDays * 864e5;
+  for (const kind of KINDS) {
+    const map2 = state[kind];
+    for (const id of Object.keys(map2)) {
+      const at = finishedAt(kind, map2[id]);
+      if (at !== null && DateTime.fromISO(at).toMillis() < limit) delete map2[id];
+    }
+  }
+}
+var RecordLimitError = class extends Error {
+};
+function addRecord(state, kind, id, record2) {
+  const { maxRecords } = retentionSettings();
+  const count = KINDS.reduce((n2, k) => n2 + Object.keys(state[k]).length, 0);
+  if (count >= maxRecords) {
+    throw new RecordLimitError(
+      `The state file holds ${count} records, the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}); cancel or stop old ones, or wait until finished ones are removed`
+    );
+  }
+  state[kind][id] = record2;
+}
+function toDoc(state) {
+  const kept = unparsedOf.get(state);
+  const out = Object.assign(emptyMap(), kept?.extra, { format: FORMAT });
+  for (const kind of KINDS) {
+    out[kind] = Object.assign(emptyMap(), kept?.records[kind], state[kind]);
   }
   return out;
 }
-var REPLACE_RETRIES = 3;
-var REPLACE_BACKOFF_MS = 10;
-async function saveState(state) {
+var roundsLost = [];
+var TURN_AFTER = Number(process.env.TIME_MCP_TEST_TURN_AFTER) || 3;
+var TURN_LEASE_MS = Number(process.env.TIME_MCP_TEST_TURN_LEASE_MS) || 250;
+var BusyError = class extends Error {
+};
+async function commitLoop(step, save, timeoutMs) {
   const dir = stateDir();
-  mkdirSync(dir, { recursive: true });
-  const trimmed = {
-    timers: state.timers,
-    stopwatches: state.stopwatches,
-    alarms: state.alarms
-  };
-  const tmp = join(dir, `.state-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
-  writeFileSync(tmp, JSON.stringify(trimmed, null, 2), { encoding: "utf8" });
-  const target = stateFile();
-  for (let attempt = 0; attempt < REPLACE_RETRIES; attempt++) {
-    try {
-      renameSync(tmp, target);
-      return;
-    } catch (err) {
-      const code = err.code;
-      if ((code === "EBUSY" || code === "EPERM") && attempt < REPLACE_RETRIES - 1) {
-        await new Promise((r) => setTimeout(r, REPLACE_BACKOFF_MS * 2 ** attempt));
-        continue;
+  const deadline = performance.now() + timeoutMs;
+  let myTurn2 = false;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      while (!myTurn2 && performance.now() < deadline && otherHasTurn(dir, TURN_LEASE_MS)) await sleep2(2);
+      const cur = readCurrent(true);
+      pausePoint("read");
+      const result = await step(cur.state);
+      if (!save(result)) return result;
+      if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) {
+        if (process.env.TIME_MCP_TEST_ROUNDS) roundsLost.push(attempt);
+        return result;
       }
-      process.stderr.write(`time-mcp: save_state failed: ${err.message}
-`);
-      try {
-        renameSync(tmp, tmp + ".failed");
-      } catch {
+      if (performance.now() >= deadline) {
+        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed, and the call is safe to repeat`);
       }
-      throw err;
+      if (!myTurn2 && attempt + 1 >= TURN_AFTER) myTurn2 = takeTurn(dir);
+      await sleep2(Math.random() * Math.min(100, 4 * 2 ** attempt));
     }
+  } finally {
+    if (myTurn2) releaseTurn(dir);
   }
 }
 var queue = Promise.resolve();
-async function withState(fn) {
-  const next = queue.then(async () => {
-    const s2 = await loadState();
-    const result = await fn(s2);
-    await saveState(s2);
-    return result;
-  });
+var inStep = new AsyncLocalStorage();
+async function withState(fn, opts = {}) {
+  if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
+  const run = () => commitLoop(
+    (s2) => {
+      pruneFinished(s2, Date.now());
+      return inStep.run(true, () => fn(s2));
+    },
+    (result) => !opts.saveIf || opts.saveIf(result),
+    opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS")
+  );
+  const next = queue.then(() => run().catch((err) => {
+    if (err instanceof BusyError && opts.retryBusy !== false) return run();
+    throw err;
+  }));
   queue = next.catch(() => void 0);
   return next;
 }
@@ -43034,94 +43570,35 @@ function parse4(text, ref, option) {
   return casual2.parse(text, ref, option);
 }
 
-// src/parsers.ts
-var DURATION_RE = /^\s*(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?\s*$/;
-var BARE_NUMBER_RE = /^\s*\d+\s*$/;
-var RELATIVE_IN_RE = /^\s*in\s+(.+?)\s*$/i;
-var TODAY_AT_RE = /^\s*today\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
-var TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
-var ISO_RE = /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(Z|[+-]\d{2}:?\d{2})?\s*$/;
-function parseDuration2(s2) {
-  if (!s2 || !s2.trim()) throw new Error("Duration is empty");
-  if (BARE_NUMBER_RE.test(s2)) return parseInt(s2.trim(), 10);
-  const m = DURATION_RE.exec(s2);
-  if (!m || !(m[1] || m[2] || m[3] || m[4])) {
-    throw new Error(
-      `Malformed duration '${s2}'; expected forms like '5m', '1h30m', '90s', '2d'`
-    );
-  }
-  const [, d, h, mi, sec] = m;
-  return +(d ?? 0) * 86400 + +(h ?? 0) * 3600 + +(mi ?? 0) * 60 + +(sec ?? 0);
-}
-function strictParse(s2, tzName) {
-  const iso = ISO_RE.exec(s2);
-  if (iso) {
-    const [, y, mo, d, h, mi, sec, offset2] = iso;
-    const args = {
-      year: +y,
-      month: +mo,
-      day: +d,
-      hour: +h,
-      minute: +mi,
-      second: sec ? +sec : 0
-    };
-    if (offset2) {
-      const dt = DateTime.fromISO(s2.trim().replace(" ", "T"), {
-        setZone: true
-      });
-      return dt.isValid ? dt : null;
-    }
-    return DateTime.fromObject(args, { zone: tzName });
-  }
-  const rel = RELATIVE_IN_RE.exec(s2);
-  if (rel) {
-    try {
-      const secs = parseDuration2(rel[1]);
-      return DateTime.now().setZone(tzName).plus({ seconds: secs });
-    } catch {
-      return null;
-    }
-  }
-  const today2 = TODAY_AT_RE.exec(s2);
-  if (today2) {
-    const [, h, mi, sec] = today2;
-    const now3 = DateTime.now().setZone(tzName);
-    return now3.set({
-      hour: +h,
-      minute: +mi,
-      second: sec ? +sec : 0,
-      millisecond: 0
-    });
-  }
-  const tom = TOMORROW_AT_RE.exec(s2);
-  if (tom) {
-    const [, h, mi, sec] = tom;
-    const now3 = DateTime.now().setZone(tzName);
-    return now3.plus({ days: 1 }).set({ hour: +h, minute: +mi, second: sec ? +sec : 0, millisecond: 0 });
-  }
-  return null;
-}
-function parseAlarmTime(s2, tzName) {
-  const zone = tzName || "UTC";
-  const strict2 = strictParse(s2, zone);
-  if (strict2 && strict2.isValid) return strict2;
-  const results = parse4(s2, /* @__PURE__ */ new Date(), { forwardDate: true });
-  if (results.length > 0) {
-    const date5 = results[0].start.date();
-    const dt = DateTime.fromJSDate(date5).setZone(zone, { keepLocalTime: true });
-    if (dt.isValid) return dt;
-  }
-  throw new Error(`Could not parse alarm time: '${s2}'`);
-}
-
 // src/time.ts
 var HHMM_RE = /^(\d{1,2}):(\d{2})$/;
-function tzExists(tz) {
-  return IANAZone.isValidZone(tz);
+function resolveZone(name, fallback) {
+  if (name == null || name.trim() === "") return fallback();
+  if (!IANAZone.isValidZone(name)) throw new Error(`Unknown IANA timezone: '${name}'`);
+  return name;
 }
 function systemZone() {
   const z2 = DateTime.local().zoneName;
-  return z2 && tzExists(z2) ? z2 : "UTC";
+  return z2 && IANAZone.isValidZone(z2) ? z2 : "UTC";
+}
+var pad = (n2) => String(n2).padStart(2, "0");
+function wallClock(zone, w) {
+  const second = w.second ?? 0;
+  const hhmm = `${pad(w.hour)}:${pad(w.minute)}`;
+  const date5 = `${w.year}-${pad(w.month)}-${pad(w.day)}`;
+  if (w.hour > 23 || w.minute > 59 || second > 59) {
+    throw new Error(`Invalid clock time '${hhmm}${w.second === void 0 ? "" : `:${pad(second)}`}'; expected 00:00 to 23:59`);
+  }
+  const dt = DateTime.fromObject({ ...w, second, millisecond: 0 }, { zone });
+  if (!dt.isValid || dt.day !== w.day || dt.month !== w.month) {
+    throw new Error(`Date '${date5}' does not exist`);
+  }
+  if (dt.hour !== w.hour || dt.minute !== w.minute) {
+    throw new Error(`Time '${hhmm}' does not exist in ${zone} on ${date5} (DST spring-forward gap)`);
+  }
+  const earlier = dt.minus({ hours: 1 });
+  if (earlier.hour === w.hour && earlier.minute === w.minute && earlier.day === w.day) return earlier;
+  return dt;
 }
 function snapshot(dt) {
   return {
@@ -43131,25 +43608,29 @@ function snapshot(dt) {
     is_dst: dt.isInDST
   };
 }
+var errorJson = (err) => JSON.stringify({ status: "error", error: err.message });
 function getCurrentTime(tzName) {
   let zone;
-  if (tzName) {
-    if (!tzExists(tzName)) {
-      return JSON.stringify({ status: "error", error: `Unknown IANA timezone: '${tzName}'` });
-    }
-    zone = tzName;
-  } else {
-    zone = systemZone();
+  try {
+    zone = resolveZone(tzName, systemZone);
+  } catch (err) {
+    return errorJson(err);
   }
   const dt = DateTime.now().setZone(zone);
   return JSON.stringify({ status: "ok", ...snapshot(dt) });
 }
 function convertTime(sourceTz, time3, targetTz) {
-  if (!tzExists(sourceTz)) {
-    return JSON.stringify({ status: "error", error: `Unknown source timezone: '${sourceTz}'` });
-  }
-  if (!tzExists(targetTz)) {
-    return JSON.stringify({ status: "error", error: `Unknown target timezone: '${targetTz}'` });
+  let source;
+  let target;
+  try {
+    source = resolveZone(sourceTz, () => {
+      throw new Error(`Unknown IANA timezone: '${sourceTz}'`);
+    });
+    target = resolveZone(targetTz, () => {
+      throw new Error(`Unknown IANA timezone: '${targetTz}'`);
+    });
+  } catch (err) {
+    return errorJson(err);
   }
   const m = HHMM_RE.exec(time3);
   if (!m) {
@@ -43160,25 +43641,14 @@ function convertTime(sourceTz, time3, targetTz) {
   if (hour > 23 || minute > 59) {
     return JSON.stringify({ status: "error", error: `Malformed time '${time3}'; expected 24-hour HH:MM (e.g., '14:30')` });
   }
-  const today2 = DateTime.now().setZone(sourceTz);
-  const sourceDt = DateTime.fromObject(
-    { year: today2.year, month: today2.month, day: today2.day, hour, minute, second: 0 },
-    { zone: sourceTz }
-  );
-  if (!sourceDt.isValid) {
-    return JSON.stringify({
-      status: "error",
-      error: `Time '${time3}' does not exist in ${sourceTz} on ${today2.toFormat("yyyy-LL-dd")} (DST spring-forward gap)`
-    });
+  const today2 = DateTime.now().setZone(source);
+  let sourceDt;
+  try {
+    sourceDt = wallClock(source, { year: today2.year, month: today2.month, day: today2.day, hour, minute });
+  } catch (err) {
+    return errorJson(err);
   }
-  const roundTrip = sourceDt.toUTC().setZone(sourceTz);
-  if (roundTrip.hour !== hour || roundTrip.minute !== minute) {
-    return JSON.stringify({
-      status: "error",
-      error: `Time '${time3}' does not exist in ${sourceTz} on ${today2.toFormat("yyyy-LL-dd")} (DST spring-forward gap)`
-    });
-  }
-  const targetDt = sourceDt.setZone(targetTz);
+  const targetDt = sourceDt.setZone(target);
   const offsetHours = (targetDt.offset - sourceDt.offset) / 60;
   return JSON.stringify({
     status: "ok",
@@ -43188,7 +43658,196 @@ function convertTime(sourceTz, time3, targetTz) {
   });
 }
 
+// src/parsers.ts
+var DURATION_RE = /^\s*(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?\s*$/;
+var BARE_NUMBER_RE = /^\s*\d+\s*$/;
+var RELATIVE_IN_RE = /^\s*in\s+(.+?)\s*$/i;
+var RELATIVE_FROM_NOW_RE = /^\s*(.+?)\s+(?:from\s+now|later)\s*$/i;
+var TODAY_AT_RE = /^\s*today\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
+var TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
+var ISO_RE = /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?([Zz]|[+-]\d{2}:?\d{2})?\s*$/;
+var MAX_DURATION_DAYS = 36500;
+var MAX_DURATION_SECONDS = MAX_DURATION_DAYS * 86400;
+var DurationRangeError = class extends Error {
+};
+function parseDuration2(s2) {
+  if (!s2 || !s2.trim()) throw new Error("Duration is empty");
+  let total;
+  if (BARE_NUMBER_RE.test(s2)) {
+    total = Number(s2.trim());
+  } else {
+    const m = DURATION_RE.exec(s2);
+    if (!m || !(m[1] || m[2] || m[3] || m[4])) {
+      throw new Error(
+        `Malformed duration '${s2}'; expected forms like '5m', '1h30m', '90s', '2d'`
+      );
+    }
+    const [, d, h, mi, sec] = m;
+    total = +(d ?? 0) * 86400 + +(h ?? 0) * 3600 + +(mi ?? 0) * 60 + +(sec ?? 0);
+  }
+  if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
+    throw new DurationRangeError(`Duration '${s2.trim()}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
+  }
+  return total;
+}
+var WORD_UNITS = [
+  [/^(?:w|wks?|weeks?)$/i, 7 * 86400],
+  [/^(?:d|days?)$/i, 86400],
+  [/^(?:h|hrs?|hours?)$/i, 3600],
+  [/^(?:m|mins?|minutes?)$/i, 60],
+  [/^(?:s|secs?|seconds?)$/i, 1]
+];
+var NUMBER_WORDS = [
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+  "eleven",
+  "twelve",
+  "thirteen",
+  "fourteen",
+  "fifteen",
+  "sixteen",
+  "seventeen",
+  "eighteen",
+  "nineteen",
+  "twenty"
+];
+var WORD_PART_RE = /(half\s+an?|\d+(?:\.\d+)?|[a-z]+)\s*([a-z]+)\s*(?:,|and)?\s*/giy;
+function amount(word) {
+  const w = word.toLowerCase().replace(/\s+/g, " ");
+  if (/^\d/.test(w)) return Number(w);
+  if (w === "a" || w === "an") return 1;
+  if (w === "half a" || w === "half an") return 0.5;
+  const i = NUMBER_WORDS.indexOf(w);
+  return i >= 0 ? i : null;
+}
+function parseWordDuration(s2) {
+  const text = s2.trim();
+  WORD_PART_RE.lastIndex = 0;
+  let total = 0;
+  let parts = 0;
+  let m;
+  while (WORD_PART_RE.lastIndex < text.length && (m = WORD_PART_RE.exec(text))) {
+    const unit = WORD_UNITS.find(([re]) => re.test(m?.[2] ?? ""));
+    const n2 = amount(m[1]);
+    if (!unit || n2 === null) return null;
+    total += n2 * unit[1];
+    parts++;
+  }
+  if (parts === 0 || WORD_PART_RE.lastIndex < text.length) return null;
+  total = Math.round(total);
+  if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
+    throw new DurationRangeError(`Duration '${text}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
+  }
+  return total;
+}
+function strictParse(s2, zone, now3) {
+  const iso = ISO_RE.exec(s2);
+  if (iso) {
+    const [, y, mo, d, h, mi, sec, offset2] = iso;
+    const fields = { year: +y, month: +mo, day: +d, hour: +h, minute: +mi, second: sec === void 0 ? void 0 : +sec };
+    const local = wallClock(offset2 ? "UTC" : zone, fields);
+    if (!offset2) return local;
+    const dt = DateTime.fromISO(s2.trim().replace(" ", "T").replace(/z$/, "Z"), { setZone: true });
+    if (!dt.isValid) throw new Error(`Invalid date or time: '${s2.trim()}'`);
+    return dt;
+  }
+  const rel = RELATIVE_IN_RE.exec(s2) ?? RELATIVE_FROM_NOW_RE.exec(s2);
+  if (rel) {
+    let seconds;
+    try {
+      seconds = parseDuration2(rel[1]);
+    } catch (err) {
+      if (err instanceof DurationRangeError) throw err;
+      seconds = parseWordDuration(rel[1]);
+    }
+    if (seconds !== null) return now3.setZone(zone).plus({ seconds });
+  }
+  const day = TODAY_AT_RE.exec(s2) ? 0 : TOMORROW_AT_RE.exec(s2) ? 1 : -1;
+  if (day >= 0) {
+    const [, h, mi, sec] = (day === 0 ? TODAY_AT_RE : TOMORROW_AT_RE).exec(s2);
+    const date5 = now3.setZone(zone).plus({ days: day });
+    return wallClock(zone, {
+      year: date5.year,
+      month: date5.month,
+      day: date5.day,
+      hour: +h,
+      minute: +mi,
+      second: sec === void 0 ? void 0 : +sec
+    });
+  }
+  return null;
+}
+function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
+  const zone = resolveZone(tzName, () => "UTC");
+  const strict2 = strictParse(s2, zone, now3);
+  if (strict2) return strict2;
+  const reference = { instant: now3.toJSDate(), timezone: now3.setZone(zone).offset };
+  const [result] = parse4(s2, reference, { forwardDate: true });
+  if (result) {
+    const start = result.start;
+    if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
+    return wallClock(zone, {
+      year: start.get("year") ?? now3.year,
+      month: start.get("month") ?? now3.month,
+      day: start.get("day") ?? now3.day,
+      hour: start.get("hour") ?? 0,
+      minute: start.get("minute") ?? 0,
+      second: start.get("second") ?? 0
+    });
+  }
+  throw new Error(`Could not parse alarm time: '${s2}'`);
+}
+
+// src/text.ts
+var UNSAFE_CODES = [
+  [0, 31],
+  // C0 controls, including \n and \r
+  [127, 159],
+  // DEL and C1 controls
+  [1564, 1564],
+  // Arabic letter mark
+  [8203, 8204],
+  // zero-width space and non-joiner
+  [8206, 8207],
+  // left-to-right and right-to-left marks
+  [8232, 8233],
+  // line and paragraph separators
+  [8234, 8238],
+  // bidi embedding and override
+  [8288, 8292],
+  // word joiner and invisible operators
+  [8294, 8297],
+  // bidi isolates
+  [65279, 65279]
+  // zero-width no-break space (byte order mark)
+];
+var UNSAFE_RE = new RegExp(
+  `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,
+  "gu"
+);
+var MAX_LABEL_LENGTH = 200;
+function sanitizeText(s2) {
+  return s2.replace(UNSAFE_RE, " ");
+}
+function acceptLabel(label) {
+  if (label === void 0) return null;
+  if ([...label].length > MAX_LABEL_LENGTH) {
+    throw new Error(`The label is too long; the maximum is ${MAX_LABEL_LENGTH} characters`);
+  }
+  return sanitizeText(label);
+}
+
 // src/tools.ts
+var errorResult = (err) => JSON.stringify({ status: "error", error: err.message });
 var TZ_DESC = "IANA timezone name (e.g., 'America/New_York', 'UTC'). Optional \u2014 defaults to system local zone, then UTC.";
 var TOOLS = [
   {
@@ -43370,7 +44029,7 @@ function timerView(id, r, now3) {
     remaining_seconds: remainingSeconds
   };
 }
-var TimerStartArgs = external_exports.object({ duration: external_exports.string(), label: external_exports.string().nullish() });
+var TimerStartArgs = external_exports.object({ duration: external_exports.string(), label: external_exports.string().optional() });
 var TimerIdArgs = external_exports.object({ timer_id: external_exports.string() });
 function stopwatchView(id, r, now3) {
   const started = DateTime.fromISO(r.started_at);
@@ -43384,7 +44043,7 @@ function stopwatchView(id, r, now3) {
     elapsed_seconds: Math.floor(end.diff(started, "seconds").seconds)
   };
 }
-var StopwatchStartArgs = external_exports.object({ label: external_exports.string().nullish() });
+var StopwatchStartArgs = external_exports.object({ label: external_exports.string().optional() });
 var StopwatchIdArgs = external_exports.object({ stopwatch_id: external_exports.string() });
 function alarmView(id, r, now3) {
   const fires = DateTime.fromISO(r.fires_at);
@@ -43401,11 +44060,11 @@ function alarmView(id, r, now3) {
     seconds_until_fire: Math.floor(fires.diff(now3, "seconds").seconds)
   };
 }
-var AlarmSetArgs = external_exports.object({ when: external_exports.string(), label: external_exports.string().nullish(), timezone: external_exports.string().nullish() });
+var AlarmSetArgs = external_exports.object({ when: external_exports.string(), label: external_exports.string().optional(), timezone: external_exports.string().optional() });
 var AlarmIdArgs = external_exports.object({ alarm_id: external_exports.string() });
 var HANDLERS = {
   async get_current_time(raw) {
-    const { timezone } = external_exports.object({ timezone: external_exports.string().nullish() }).parse(raw);
+    const { timezone } = external_exports.object({ timezone: external_exports.string().optional() }).parse(raw);
     return getCurrentTime(timezone ?? null);
   },
   async convert_time(raw) {
@@ -43418,6 +44077,12 @@ var HANDLERS = {
   },
   async timer_start(raw) {
     const { duration: duration3, label } = TimerStartArgs.parse(raw);
+    let cleanLabel;
+    try {
+      cleanLabel = acceptLabel(label);
+    } catch (err) {
+      return errorResult(err);
+    }
     let seconds;
     try {
       seconds = parseDuration2(duration3);
@@ -43429,15 +44094,20 @@ var HANDLERS = {
     if (!expiresAtRaw) throw new Error("DateTime.utc().plus().toISO() returned null \u2014 Luxon internal error");
     const expiresAt = expiresAtRaw;
     const id = makeId();
-    await withState(async (s2) => {
-      s2.timers[id] = { label: label ?? null, started_at: startedAt, expires_at: expiresAt, cancelled_at: null };
-    });
-    return JSON.stringify({ status: "ok", timer_id: id, label: label ?? null, duration_seconds: seconds, expires_at: expiresAt });
+    try {
+      await withState(async (s2) => {
+        addRecord(s2, "timers", id, { label: cleanLabel, started_at: startedAt, expires_at: expiresAt, cancelled_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
+    return JSON.stringify({ status: "ok", timer_id: id, label: cleanLabel, duration_seconds: seconds, expires_at: expiresAt });
   },
   async timer_check(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
     const s2 = await loadState();
-    const r = s2.timers[timer_id];
+    const r = getRecord(s2.timers, timer_id);
     if (!r) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
     return JSON.stringify({ status: "ok", timer: timerView(timer_id, r, DateTime.utc()) });
   },
@@ -43452,7 +44122,9 @@ var HANDLERS = {
     let found = false;
     let view = null;
     await withState(async (s2) => {
-      const r = s2.timers[timer_id];
+      found = false;
+      view = null;
+      const r = getRecord(s2.timers, timer_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
@@ -43466,27 +44138,40 @@ var HANDLERS = {
   },
   async stopwatch_start(raw) {
     const { label } = StopwatchStartArgs.parse(raw);
+    let cleanLabel;
+    try {
+      cleanLabel = acceptLabel(label);
+    } catch (err) {
+      return errorResult(err);
+    }
     const startedAt = nowIso();
     const id = makeId();
-    await withState(async (s2) => {
-      s2.stopwatches[id] = { label: label ?? null, started_at: startedAt, stopped_at: null };
-    });
-    return JSON.stringify({ status: "ok", stopwatch_id: id, label: label ?? null });
+    try {
+      await withState(async (s2) => {
+        addRecord(s2, "stopwatches", id, { label: cleanLabel, started_at: startedAt, stopped_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
+    return JSON.stringify({ status: "ok", stopwatch_id: id, label: cleanLabel });
   },
   async stopwatch_check(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     const s2 = await loadState();
-    const r = s2.stopwatches[stopwatch_id];
+    const r = getRecord(s2.stopwatches, stopwatch_id);
     if (!r) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
     return JSON.stringify({ status: "ok", stopwatch: stopwatchView(stopwatch_id, r, DateTime.utc()) });
   },
-  // *** Spec §9.2: idempotent stop. Differs from Python — first-stop wins. ***
+  // Idempotent stop: the first stopped_at wins.
   async stopwatch_stop(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
     let found = false;
     let view = null;
     await withState(async (s2) => {
-      const r = s2.stopwatches[stopwatch_id];
+      found = false;
+      view = null;
+      const r = getRecord(s2.stopwatches, stopwatch_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
@@ -43506,6 +44191,12 @@ var HANDLERS = {
   },
   async alarm_set(raw) {
     const { when, label, timezone } = AlarmSetArgs.parse(raw);
+    let cleanLabel;
+    try {
+      cleanLabel = acceptLabel(label);
+    } catch (err) {
+      return errorResult(err);
+    }
     let fires;
     try {
       fires = parseAlarmTime(when, timezone ?? void 0);
@@ -43520,15 +44211,20 @@ var HANDLERS = {
     if (!firesAtRaw) throw new Error("fires.toUTC().toISO() returned null \u2014 Luxon internal error");
     const firesAt = firesAtRaw;
     const id = makeId();
-    await withState(async (s2) => {
-      s2.alarms[id] = { label: label ?? null, fires_at: firesAt, cancelled_at: null };
-    });
-    return JSON.stringify({ status: "ok", alarm_id: id, label: label ?? null, fires_at: firesAt });
+    try {
+      await withState(async (s2) => {
+        addRecord(s2, "alarms", id, { label: cleanLabel, fires_at: firesAt, cancelled_at: null });
+      });
+    } catch (err) {
+      if (err instanceof RecordLimitError) return errorResult(err);
+      throw err;
+    }
+    return JSON.stringify({ status: "ok", alarm_id: id, label: cleanLabel, fires_at: firesAt });
   },
   async alarm_check(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
     const s2 = await loadState();
-    const r = s2.alarms[alarm_id];
+    const r = getRecord(s2.alarms, alarm_id);
     if (!r) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
     return JSON.stringify({ status: "ok", alarm: alarmView(alarm_id, r, DateTime.utc()) });
   },
@@ -43543,7 +44239,9 @@ var HANDLERS = {
     let found = false;
     let view = null;
     await withState(async (s2) => {
-      const r = s2.alarms[alarm_id];
+      found = false;
+      view = null;
+      const r = getRecord(s2.alarms, alarm_id);
       if (!r) return;
       const now3 = DateTime.utc();
       const nowStr = now3.toISO();
@@ -43563,7 +44261,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 var PKG_VERSION = (() => {
   try {
-    return "0.5.0";
+    return "0.6.0";
   } catch {
     const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
     return JSON.parse(readFileSync2(resolve(root, "package.json"), "utf8")).version;
@@ -43576,6 +44274,11 @@ function buildServer() {
     { name: "time-mcp", version: PKG_VERSION },
     { capabilities: { tools: {} } }
   );
+  const registry2 = server;
+  const current = registry2._registeredTools;
+  if (current && typeof current === "object" && Object.keys(current).length === 0) {
+    registry2._registeredTools = /* @__PURE__ */ Object.create(null);
+  }
   for (const tool of TOOLS) {
     const handler = HANDLERS[tool.name];
     const inputSchema = fromJsonSchema2(tool.inputSchema);
@@ -43606,7 +44309,10 @@ function buildServer() {
 }
 
 // src/index.ts
-serveStdio(buildServer);
+serveStdio(buildServer, {
+  onerror: (err) => process.stderr.write(`time-mcp: stdio error: ${err.message}
+`)
+});
 process.stderr.write(
   `time-mcp: serving on stdio (MCP ${LATEST_PROTOCOL_VERSION} + legacy)
 `

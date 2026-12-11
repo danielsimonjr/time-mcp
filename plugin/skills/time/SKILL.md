@@ -7,7 +7,7 @@ description: "Playbook for the time-mcp server: current time, timezone conversio
 
 A judgment layer over the `time-mcp` server's 14 tools — current time lookup, timezone conversion, and three independent ephemeral-state families (timers, stopwatches, alarms). This skill adds no tools of its own: every action below is one of the server's existing MCP tools. Its job is to steer you toward the right tool for the family the user means (counting down vs. counting up vs. firing at a wall-clock time), and to keep the `_id`-based check/cancel/list flow correct.
 
-**Skill root**: this skill ships inside the `time-mcp` plugin (repo `danielsimonjr/time-mcp`, `skills/time/`). Slash trigger: `/time`.
+**Skill root**: this skill ships inside the `time-mcp` plugin (repo `danielsimonjr/time-mcp`, `plugin/skills/time/`). Slash trigger: `/time`.
 
 ## Tool map
 
@@ -20,11 +20,11 @@ A judgment layer over the `time-mcp` server's 14 tools — current time lookup, 
 
 ### Clock
 
-`get_current_time(timezone?)` returns ISO datetime, `HH:MM:SS`, and `is_dst` for an IANA timezone (e.g. `America/New_York`, `UTC`); omit `timezone` to get system-local, falling back to UTC. `convert_time(time, source_timezone, target_timezone)` converts a `HH:MM` (24-hour) from one IANA zone to another using today's date in the source zone — use this for "what's 14:30 in Tokyo if it's 14:30 in New York" style questions, not for converting a full past/future date.
+`get_current_time(timezone?)` returns ISO datetime, `HH:MM:SS`, and `is_dst` for an IANA timezone (e.g. `America/New_York`, `UTC`); omit `timezone` to get system-local, falling back to UTC. `convert_time(source_timezone, time, target_timezone)` converts a `HH:MM` (24-hour) from one IANA zone to another using today's date in the source zone — use this for "what's 14:30 in Tokyo if it's 14:30 in New York" style questions, not for converting a full past/future date.
 
 ### Timer
 
-`timer_start(duration, label?)` takes a duration string (`"5m"`, `"1h30m"`, `"90s"`, `"1d2h3m4s"`, or a bare integer of seconds) and returns an 8-character `timer_id`. Use `timer_check(timer_id)` to get status (`running`/`expired`/`cancelled`) and remaining seconds, `timer_cancel(timer_id)` to stop it early (idempotent — cancelling an already-cancelled timer is fine), and `timer_list()` to see all timers regardless of state.
+`timer_start(duration, label?)` takes a duration string (`"5m"`, `"1h30m"`, `"90s"`, `"1d2h3m4s"`, or a bare integer of seconds) and returns an 8-character `timer_id`. Use `timer_check(timer_id)` to get status (`running`/`expired`/`cancelled`) and remaining seconds, `timer_cancel(timer_id)` to stop it early (idempotent — cancelling an already-cancelled timer is fine), and `timer_list()` to see all timers regardless of state (finished records older than `TIME_MCP_RETENTION_DAYS`, default 30, are removed).
 
 ### Stopwatch
 
@@ -32,7 +32,7 @@ A judgment layer over the `time-mcp` server's 14 tools — current time lookup, 
 
 ### Alarm
 
-`alarm_set(when, label?, timezone?)` accepts natural language (`"in 4h"`, `"tomorrow at 9am"`) or an absolute string (`"2030-12-31 23:59:00"`) and returns an `alarm_id`. Naive absolute times and "today/tomorrow" phrasing are anchored to `timezone` if given, else UTC — pass the user's zone explicitly rather than assuming local. `alarm_check(alarm_id)` reports status (`pending`/`fired`/`cancelled`) and seconds until fire; `alarm_cancel(alarm_id)` cancels (idempotent); `alarm_list()` lists all alarms across every status.
+`alarm_set(when, label?, timezone?)` accepts natural language (`"in 4h"`, `"tomorrow at 9am"`) or an absolute string (`"2030-12-31 23:59:00"`) and returns an `alarm_id`. Naive absolute times and "today/tomorrow" phrasing are anchored to `timezone` if given, else UTC — pass the user's zone explicitly rather than assuming local. `alarm_check(alarm_id)` reports status (`pending`/`fired`/`cancelled`) and seconds until fire; `alarm_cancel(alarm_id)` cancels (idempotent); `alarm_list()` lists all alarms across every status (within the same retention period).
 
 ## Picking the right family
 

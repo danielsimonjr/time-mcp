@@ -114,7 +114,7 @@ describe("alarm missing-arg errors (TEST-5)", () => {
   });
 });
 
-describe("alarm_set optional timezone (BUG-4)", () => {
+describe("alarm_set optional timezone", () => {
   it("resolves 'today at 23:00' in America/New_York to a UTC instant != 23:00Z", async () => {
     const { HANDLERS } = await import("../src/tools.js");
     const r = JSON.parse(await HANDLERS.alarm_set({ when: "today at 23:00", timezone: "America/New_York" }));

@@ -48,12 +48,14 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
-      - run: bun run test
       - run: bun run build
 
+      # Before the tests: the tests run the committed hook bundle, so it must equal a fresh build.
       # The check runs on every OS of the matrix.
       - name: Committed bundles match a fresh build
         run: bun run check:bundle-content
+
+      - run: bun run test
 
       - name: Node runtime smoke (the shipped artifact must load under Node)
         run: |
