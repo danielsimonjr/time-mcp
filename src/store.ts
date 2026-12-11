@@ -19,7 +19,7 @@
 // A `state.json` without the revision mark was written by another program.
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
+  closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
   renameSync, statSync, unlinkSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -49,10 +49,27 @@ export function setting(name: keyof typeof SETTINGS): number {
 
 /** Revisions kept below the highest one. */
 const KEEP = 4;
+// Removal stops at a revision whose writer has not finished. A reused process id would stop it
+// for ever, so it stops no longer once STALL_LIMIT revisions lie above AND the writer's temporary
+// file is older than STALL_AGE_MS (twice the longest bound of a change: a live writer past its
+// bound has thrown and removed that file). Neither a burst of changes nor a clock step alone does it.
+const STALL_LIMIT = 64;
+const STALL_AGE_MS = 120_000;
+
+function stalled(dir: string, mark: Mark, r: number, top: number): boolean {
+  if (r >= top - STALL_LIMIT) return false;
+  try {
+    return Math.abs(Date.now() - statSync(tmpPath(dir, mark.pid, mark.id)).mtimeMs) > STALL_AGE_MS;
+  } catch {
+    return false;
+  }
+}
 /** Rename and read retries for transient Windows errors: total wait about 1.3 s. */
 const RETRY_DELAYS_MS = [2, 5, 10, 20, 40, 80, 150, 300, 700];
 const TRANSIENT = new Set(["EBUSY", "EPERM", "EACCES"]);
-const REV_RE = /^state\.r(\d{1,15})\.json$/;
+// No leading zero: one number has one name. At most 15 digits: an exact integer.
+const REV_RE = /^state\.r([1-9]\d{0,14})\.json$/;
+const CLAIM_RE = /^state\.r([1-9]\d{0,14})\.claim$/;
 const TMP_RE = /^state\.t(\d+)-([0-9a-f]{24})\.json$/;
 
 /** The mark that every revision carries under the key `revision`. */
@@ -94,9 +111,13 @@ export function listRevs(dir: string): number[] {
     if (code(err) === "ENOENT") return [];
     throw err;
   }
+  return numbersOf(names, REV_RE);
+}
+
+function numbersOf(names: string[], re: RegExp): number[] {
   const out: number[] = [];
   for (const name of names) {
-    const m = REV_RE.exec(name);
+    const m = re.exec(name);
     if (m) out.push(Number(m[1]));
   }
   return out.sort((a, b) => a - b);
@@ -138,26 +159,62 @@ function parseDoc(text: string): Doc | null {
   }
 }
 
+function headOf(text: string, n: number): Head | null {
+  const doc = parseDoc(text);
+  const mark = markOf(doc);
+  return doc && mark && mark.n === n ? { n, id: mark.id, doc } : null;
+}
+
 /**
  * The highest complete revision, or null when none exists. A listed name that
- * is gone when read was removed as old: the list is read again. A revision that
- * does not parse is skipped (only the fallback writer, without links, makes one
- * while it writes).
+ * is gone when read was removed as old: the list is read again.
+ *
+ * A revision name appears only with its complete content (a link or a rename of
+ * a closed file), so a revision that does not parse is damage: a crash of the
+ * computer before the data reached the disk, or a file that a person changed.
+ * It can never become readable. Readers skip it. With `repair` (writers only),
+ * each such revision above the newest one that parses is read once more after
+ * a short wait and then renamed aside to `state.r<N>.json.damaged-<id>`, so
+ * that the next change can take its number. Nothing is deleted.
  */
-export function readHead(dir: string): Head | null {
+export function readHead(dir: string, repair = false): Head | null {
   for (let pass = 0; ; pass++) {
     const revs = listRevs(dir);
     let gone = false;
+    const damaged: number[] = [];
+    let head: Head | null = null;
     for (let i = revs.length - 1; i >= 0; i--) {
       const text = readText(revPath(dir, revs[i]));
       if (text === null) { gone = true; break; }
-      const doc = parseDoc(text);
-      const mark = markOf(doc);
-      if (doc && mark && mark.n === revs[i]) return { n: mark.n, id: mark.id, doc };
+      head = headOf(text, revs[i]);
+      if (head) break;
+      damaged.push(revs[i]);
     }
-    if (!gone) return null;
-    if (pass > 100) throw new Error(`The revisions in ${dir} change too fast to read; nothing was changed`);
+    if (!gone) {
+      if (!repair || damaged.length === 0 || setAside(dir, damaged)) return head;
+    } else if (pass > 100) {
+      throw new Error(`The revisions in ${dir} change too fast to read; nothing was changed`);
+    }
   }
+}
+
+/** Rename damaged revisions aside. False when one parses on a second read (read the list again). */
+function setAside(dir: string, damaged: number[]): boolean {
+  sleepSync(50);
+  for (const n of damaged) {
+    const text = readText(revPath(dir, n));
+    if (text !== null && headOf(text, n)) return false;
+  }
+  for (const n of damaged) {
+    const to = `${revPath(dir, n)}.damaged-${randomBytes(6).toString("hex")}`;
+    try {
+      renameSync(revPath(dir, n), to);
+      process.stderr.write(`time-mcp: revision ${n} does not parse (a crash before it reached the disk, or an edit); it is kept as ${to}\n`);
+    } catch (err) {
+      if (code(err) !== "ENOENT") throw err; // another writer set it aside first
+    }
+  }
+  return true;
 }
 
 /** True when the process may run (EPERM: it runs as another user). */
@@ -176,69 +233,131 @@ function removeQuietly(path: string): void {
 }
 
 /** Write a new file that no other process can have open. */
-function writeNew(path: string, text: string): void {
+function writeNew(path: string, text: string, flush = false): void {
   const fd = openSync(path, "wx");
   try {
-    writeSync(fd, text);
-    // No fsync: it costs about 80 ms per file on Windows. After a power loss a revision can be empty:
-    // readers skip it, and changes fail until that file is removed.
+    const bytes = Buffer.from(text, "utf8");
+    for (let off = 0; off < bytes.length; ) off += writeSync(fd, bytes, off, bytes.length - off);
+    if (flush) fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
 }
 
+/** Each revision is flushed to the disk before it gets its name (about 3 ms); TIME_MCP_FSYNC=0 turns this off. */
+const durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
+
 // Link errors that mean "this file system has no hard links" (FAT, exFAT, some shares).
 const NO_LINK = new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
 
-function linksWork(tmp: string): boolean {
-  const probe = `${tmp}.probe`;
+/** A link to a fresh name. Transient errors (a scanner holding the file) are retried; only a lasting refusal means "no links". */
+function linksWork(dir: string): boolean {
+  const probe = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
+  const target = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
+  writeNew(probe, "");
   try {
-    linkSync(tmp, probe);
-  } catch {
-    return false;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        linkSync(probe, target);
+        removeQuietly(target);
+        return true;
+      } catch (err) {
+        if (!TRANSIENT.has(code(err)) || attempt >= RETRY_DELAYS_MS.length) return false;
+        sleepSync(RETRY_DELAYS_MS[attempt]);
+      }
+    }
+  } finally {
+    removeQuietly(probe);
   }
-  removeQuietly(probe);
+}
+
+/** Folders where a probe link worked. Only a positive answer is kept: a refusal is probed again each change. */
+const linkSupport = new Set<string>();
+
+function linksHere(dir: string): boolean {
+  if (process.env.TIME_MCP_TEST_NO_LINK) return false;
+  if (linkSupport.has(dir)) return true;
+  if (!linksWork(dir)) return false;
+  linkSupport.add(dir);
   return true;
 }
 
-/** Make `name` hold the content of `tmp`. False when `name` exists or is busy. */
-function claim(tmp: string, name: string, text: string): boolean {
-  if (!process.env.TIME_MCP_TEST_NO_LINK) {
-    try {
-      linkSync(tmp, name);
-      return true;
-    } catch (err) {
-      if (code(err) === "EEXIST") return false;
-      if (!NO_LINK.has(code(err))) throw err;
-      // On NTFS a name under removal also gives EPERM or EACCES. A link to a
-      // fresh name tells whether links work here at all.
-      if (linksWork(tmp)) return false; // the name is busy: read again and retry
-    }
-  }
-  // Fallback without links: an exclusive create, then the content. Readers skip
-  // the file until it parses.
+/** Link `tmp` to revision n. False when the name exists or is busy (on NTFS a name under removal gives EPERM). */
+function claimByLink(tmp: string, name: string): boolean {
   try {
-    writeNew(name, text);
+    linkSync(tmp, name);
     return true;
   } catch (err) {
-    if (code(err) === "EEXIST") return false;
+    if (code(err) === "EEXIST" || NO_LINK.has(code(err)) || TRANSIENT.has(code(err))) return false;
     throw err;
   }
 }
 
+// Without hard links, a writer first creates `state.r<N>.claim` (exclusive
+// create, with its pid), then renames a complete, closed file to the revision
+// name. Only the holder of a claim renames to that name, and a claim is removed
+// only after its revision, so the rename never replaces a revision. A claim
+// whose revision does not exist and whose process is gone is skipped: the
+// writer claims the next number. Revision numbers can therefore have gaps.
+const claimPath = (dir: string, n: number) => join(dir, `state.r${n}.claim`);
+// A claim counts as live while its process runs and it is younger than CLAIM_STALE_MS (a reused
+// process id cannot block a number for ever), or, with no pid yet, younger than CLAIM_PID_GRACE_MS.
+// Judging a live claim dead is safe: its late rename fails the commit test, because the writer
+// that skipped the number holds a claim above it.
+const CLAIM_STALE_MS = 10_000;
+const CLAIM_PID_GRACE_MS = 2000;
+
+function claimLive(dir: string, n: number): boolean {
+  let text: string | null;
+  let age: number;
+  try {
+    text = readText(claimPath(dir, n));
+    age = Math.abs(Date.now() - statSync(claimPath(dir, n)).mtimeMs);
+  } catch {
+    return false;
+  }
+  if (text === null) return false;
+  const pid = Number(text);
+  return Number.isInteger(pid) && pid > 0 ? processAlive(pid) && age < CLAIM_STALE_MS : age < CLAIM_PID_GRACE_MS;
+}
+
+/** Take the first free number from n on. The number, or null when revision n exists or its claim is live. */
+function claimByRename(dir: string, n: number): number | null {
+  for (let m = n; ; m++) {
+    try {
+      writeNew(claimPath(dir, m), String(process.pid));
+      // A writer with links takes a number without a claim: never rename onto its revision.
+      if (!existsSync(revPath(dir, m))) return m;
+      removeQuietly(claimPath(dir, m));
+      return null;
+    } catch (err) {
+      if (code(err) !== "EEXIST") throw err;
+    }
+    if (existsSync(revPath(dir, m)) || claimLive(dir, m)) return null;
+  }
+}
+
 /**
- * The commit test for revision n with id `id`, after its name was taken.
- * True: no revision above n exists, or revision n+1 names this one as parent.
+ * The commit test for revision n with id `id`, after its name was taken. True
+ * when no revision above n exists and no live claim above n waits for its
+ * rename, or when the next revision above n names this one as parent.
  */
 function isCommitted(dir: string, n: number, id: string, deadline: number): boolean {
   for (;;) {
-    if (!listRevs(dir).some((r) => r > n)) return true;
-    const next = readText(revPath(dir, n + 1));
-    if (next === null) return false; // removed: a revision this old was never the parent
-    const mark = markOf(parseDoc(next));
-    if (mark) return mark.parent === id;
-    // Only the fallback writer leaves an unparsed file, while it writes.
-    if (performance.now() > deadline) throw new Error(`Revision ${n + 1} in ${dir} stays unreadable; the result of this change is unknown`);
+    const names = readdirSync(dir);
+    const revs = numbersOf(names, REV_RE);
+    const next = revs.find((r) => r > n);
+    if (next === undefined) {
+      const waiting = numbersOf(names, CLAIM_RE).filter((c) => c > n && !revs.includes(c) && claimLive(dir, c));
+      if (waiting.length === 0) return true;
+    } else {
+      const text = readText(revPath(dir, next));
+      // A damaged revision above counts as a loss: the change is applied again (all changes are idempotent).
+      const above = text === null ? undefined : headOf(text, next);
+      if (above !== undefined) return markOf(above?.doc)?.parent === id;
+      continue; // removed as old meanwhile: read the list again
+    }
+    if (performance.now() > deadline) throw new Error(`A writer of ${dir} does not finish; the result of this change is unknown`);
     sleepSync(5);
   }
 }
@@ -251,21 +370,42 @@ function isCommitted(dir: string, n: number, id: string, deadline: number): bool
  */
 export function commit(dir: string, base: { n: number; id: string } | null, body: Doc, foreignText: string | null, deadline: number): boolean {
   mkdirSync(dir, { recursive: true });
-  const n = (base?.n ?? 0) + 1;
-  const mark: Mark = { n, id: randomBytes(12).toString("hex"), parent: base?.id ?? "", pid: process.pid };
-  const text = JSON.stringify({ ...body, revision: mark }, null, 2);
-  const tmp = tmpPath(dir, process.pid, mark.id);
-  const name = revPath(dir, n);
+  let n = (base?.n ?? 0) + 1;
+  const id = randomBytes(12).toString("hex");
+  const textFor = (k: number) => JSON.stringify({ ...body, revision: { n: k, id, parent: base?.id ?? "", pid: process.pid } satisfies Mark }, null, 2);
+  const tmp = tmpPath(dir, process.pid, id);
   let mine = false;
+  let taken = false;
+  let claimed: number | null = null;
   try {
-    writeNew(tmp, text);
+    writeNew(tmp, textFor(n), durable()); // also the "writer not finished" evidence for removal
     pausePoint("temp");
-    if (!claim(tmp, name, text)) return false;
+    if (linksHere(dir)) {
+      taken = claimByLink(tmp, revPath(dir, n));
+    } else {
+      const m = claimByRename(dir, n);
+      if (m !== null) {
+        n = m;
+        claimed = m;
+        const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
+        try {
+          writeNew(copy, textFor(n), durable());
+          pausePoint("claimed");
+          renameRetry(copy, revPath(dir, n));
+        } finally {
+          removeQuietly(copy);
+        }
+        taken = true;
+      }
+    }
+    if (!taken) return false;
     pausePoint("linked");
-    mine = isCommitted(dir, n, mark.id, deadline);
-    if (!mine) removeQuietly(name); // a freed number below the highest revision: no reader uses it
+    mine = isCommitted(dir, n, id, deadline);
+    if (!mine) removeQuietly(revPath(dir, n)); // a number below the highest revision: no reader builds on it
     return mine;
   } finally {
+    // A claim goes only after its revision: a claim without a revision must not block others.
+    if (claimed !== null && !mine && !existsSync(revPath(dir, claimed))) removeQuietly(claimPath(dir, claimed));
     if (mine) afterCommit(dir, n, foreignText);
     removeQuietly(tmp); // for a committed revision: the "writer finished" signal for removal
     if (mine) collect(dir);
@@ -373,19 +513,27 @@ const MTMP_RE = /^state\.m(\d+)-[0-9a-f]{24}\.json$/;
 function collect(dir: string): void {
   try {
     const revs = listRevs(dir);
-    const limit = (revs.at(-1) ?? 0) - KEEP;
+    const top = revs.at(-1) ?? 0;
+    const limit = top - KEEP;
+    let lowest = top;
     for (const r of revs) {
+      lowest = r;
       if (r >= limit) break;
       const text = readText(revPath(dir, r));
       if (text === null) continue;
       const mark = markOf(parseDoc(text));
-      if (mark && existsSync(tmpPath(dir, mark.pid, mark.id))) {
+      // A process id can be reused: past STALL_LIMIT revisions the evidence no longer stops removal
+      // (that writer then reads "lost" and applies its change again, which every change allows).
+      if (mark && existsSync(tmpPath(dir, mark.pid, mark.id)) && !stalled(dir, mark, r, top)) {
         if (processAlive(mark.pid)) break;
         unlinkSync(tmpPath(dir, mark.pid, mark.id));
       }
       unlinkSync(revPath(dir, r));
     }
-    for (const name of readdirSync(dir)) {
+    const names = readdirSync(dir);
+    // Revisions go lowest first, so a claim below the lowest revision is a removed or skipped number.
+    for (const c of numbersOf(names, CLAIM_RE)) if (c < lowest) removeQuietly(claimPath(dir, c));
+    for (const name of names) {
       const pid = TMP_RE.exec(name)?.[1] ?? MTMP_RE.exec(name)?.[1];
       if (pid && !processAlive(Number(pid))) removeQuietly(join(dir, name));
     }

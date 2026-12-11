@@ -40,6 +40,7 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  fsyncSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -64,6 +65,14 @@ function setting(name) {
   }
   return Math.min(max, Math.max(min, n2));
 }
+function stalled(dir, mark, r, top) {
+  if (r >= top - STALL_LIMIT) return false;
+  try {
+    return Math.abs(Date.now() - statSync(tmpPath(dir, mark.pid, mark.id)).mtimeMs) > STALL_AGE_MS;
+  } catch {
+    return false;
+  }
+}
 function stateDir() {
   const fromEnv = process.env.TIME_MCP_STATE_DIR?.trim();
   return fromEnv ? fromEnv : join(homedir(), ".time-mcp");
@@ -87,9 +96,12 @@ function listRevs(dir) {
     if (code(err) === "ENOENT") return [];
     throw err;
   }
+  return numbersOf(names, REV_RE);
+}
+function numbersOf(names, re) {
   const out = [];
   for (const name of names) {
-    const m = REV_RE.exec(name);
+    const m = re.exec(name);
     if (m) out.push(Number(m[1]));
   }
   return out.sort((a, b) => a - b);
@@ -123,23 +135,51 @@ function parseDoc(text) {
     return null;
   }
 }
-function readHead(dir) {
+function headOf(text, n2) {
+  const doc = parseDoc(text);
+  const mark = markOf(doc);
+  return doc && mark && mark.n === n2 ? { n: n2, id: mark.id, doc } : null;
+}
+function readHead(dir, repair = false) {
   for (let pass = 0; ; pass++) {
     const revs = listRevs(dir);
     let gone = false;
+    const damaged = [];
+    let head = null;
     for (let i = revs.length - 1; i >= 0; i--) {
       const text = readText(revPath(dir, revs[i]));
       if (text === null) {
         gone = true;
         break;
       }
-      const doc = parseDoc(text);
-      const mark = markOf(doc);
-      if (doc && mark && mark.n === revs[i]) return { n: mark.n, id: mark.id, doc };
+      head = headOf(text, revs[i]);
+      if (head) break;
+      damaged.push(revs[i]);
     }
-    if (!gone) return null;
-    if (pass > 100) throw new Error(`The revisions in ${dir} change too fast to read; nothing was changed`);
+    if (!gone) {
+      if (!repair || damaged.length === 0 || setAside(dir, damaged)) return head;
+    } else if (pass > 100) {
+      throw new Error(`The revisions in ${dir} change too fast to read; nothing was changed`);
+    }
   }
+}
+function setAside(dir, damaged) {
+  sleepSync(50);
+  for (const n2 of damaged) {
+    const text = readText(revPath(dir, n2));
+    if (text !== null && headOf(text, n2)) return false;
+  }
+  for (const n2 of damaged) {
+    const to = `${revPath(dir, n2)}.damaged-${randomBytes(6).toString("hex")}`;
+    try {
+      renameSync(revPath(dir, n2), to);
+      process.stderr.write(`time-mcp: revision ${n2} does not parse (a crash before it reached the disk, or an edit); it is kept as ${to}
+`);
+    } catch (err) {
+      if (code(err) !== "ENOENT") throw err;
+    }
+  }
+  return true;
 }
 function processAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -157,71 +197,132 @@ function removeQuietly(path) {
   } catch {
   }
 }
-function writeNew(path, text) {
+function writeNew(path, text, flush = false) {
   const fd = openSync(path, "wx");
   try {
-    writeSync(fd, text);
+    const bytes = Buffer.from(text, "utf8");
+    for (let off = 0; off < bytes.length; ) off += writeSync(fd, bytes, off, bytes.length - off);
+    if (flush) fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
 }
-function linksWork(tmp) {
-  const probe = `${tmp}.probe`;
+function linksWork(dir) {
+  const probe = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
+  const target = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
+  writeNew(probe, "");
   try {
-    linkSync(tmp, probe);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        linkSync(probe, target);
+        removeQuietly(target);
+        return true;
+      } catch (err) {
+        if (!TRANSIENT.has(code(err)) || attempt >= RETRY_DELAYS_MS.length) return false;
+        sleepSync(RETRY_DELAYS_MS[attempt]);
+      }
+    }
+  } finally {
+    removeQuietly(probe);
+  }
+}
+function linksHere(dir) {
+  if (process.env.TIME_MCP_TEST_NO_LINK) return false;
+  if (linkSupport.has(dir)) return true;
+  if (!linksWork(dir)) return false;
+  linkSupport.add(dir);
+  return true;
+}
+function claimByLink(tmp, name) {
+  try {
+    linkSync(tmp, name);
+    return true;
+  } catch (err) {
+    if (code(err) === "EEXIST" || NO_LINK.has(code(err)) || TRANSIENT.has(code(err))) return false;
+    throw err;
+  }
+}
+function claimLive(dir, n2) {
+  let text;
+  let age;
+  try {
+    text = readText(claimPath(dir, n2));
+    age = Math.abs(Date.now() - statSync(claimPath(dir, n2)).mtimeMs);
   } catch {
     return false;
   }
-  removeQuietly(probe);
-  return true;
+  if (text === null) return false;
+  const pid = Number(text);
+  return Number.isInteger(pid) && pid > 0 ? processAlive(pid) && age < CLAIM_STALE_MS : age < CLAIM_PID_GRACE_MS;
 }
-function claim(tmp, name, text) {
-  if (!process.env.TIME_MCP_TEST_NO_LINK) {
+function claimByRename(dir, n2) {
+  for (let m = n2; ; m++) {
     try {
-      linkSync(tmp, name);
-      return true;
+      writeNew(claimPath(dir, m), String(process.pid));
+      if (!existsSync(revPath(dir, m))) return m;
+      removeQuietly(claimPath(dir, m));
+      return null;
     } catch (err) {
-      if (code(err) === "EEXIST") return false;
-      if (!NO_LINK.has(code(err))) throw err;
-      if (linksWork(tmp)) return false;
+      if (code(err) !== "EEXIST") throw err;
     }
-  }
-  try {
-    writeNew(name, text);
-    return true;
-  } catch (err) {
-    if (code(err) === "EEXIST") return false;
-    throw err;
+    if (existsSync(revPath(dir, m)) || claimLive(dir, m)) return null;
   }
 }
 function isCommitted(dir, n2, id, deadline) {
   for (; ; ) {
-    if (!listRevs(dir).some((r) => r > n2)) return true;
-    const next = readText(revPath(dir, n2 + 1));
-    if (next === null) return false;
-    const mark = markOf(parseDoc(next));
-    if (mark) return mark.parent === id;
-    if (performance.now() > deadline) throw new Error(`Revision ${n2 + 1} in ${dir} stays unreadable; the result of this change is unknown`);
+    const names = readdirSync(dir);
+    const revs = numbersOf(names, REV_RE);
+    const next = revs.find((r) => r > n2);
+    if (next === void 0) {
+      const waiting = numbersOf(names, CLAIM_RE).filter((c) => c > n2 && !revs.includes(c) && claimLive(dir, c));
+      if (waiting.length === 0) return true;
+    } else {
+      const text = readText(revPath(dir, next));
+      const above = text === null ? void 0 : headOf(text, next);
+      if (above !== void 0) return markOf(above?.doc)?.parent === id;
+      continue;
+    }
+    if (performance.now() > deadline) throw new Error(`A writer of ${dir} does not finish; the result of this change is unknown`);
     sleepSync(5);
   }
 }
 function commit(dir, base, body, foreignText, deadline) {
   mkdirSync(dir, { recursive: true });
-  const n2 = (base?.n ?? 0) + 1;
-  const mark = { n: n2, id: randomBytes(12).toString("hex"), parent: base?.id ?? "", pid: process.pid };
-  const text = JSON.stringify({ ...body, revision: mark }, null, 2);
-  const tmp = tmpPath(dir, process.pid, mark.id);
-  const name = revPath(dir, n2);
+  let n2 = (base?.n ?? 0) + 1;
+  const id = randomBytes(12).toString("hex");
+  const textFor = (k) => JSON.stringify({ ...body, revision: { n: k, id, parent: base?.id ?? "", pid: process.pid } }, null, 2);
+  const tmp = tmpPath(dir, process.pid, id);
   let mine = false;
+  let taken = false;
+  let claimed = null;
   try {
-    writeNew(tmp, text);
+    writeNew(tmp, textFor(n2), durable());
     pausePoint("temp");
-    if (!claim(tmp, name, text)) return false;
+    if (linksHere(dir)) {
+      taken = claimByLink(tmp, revPath(dir, n2));
+    } else {
+      const m = claimByRename(dir, n2);
+      if (m !== null) {
+        n2 = m;
+        claimed = m;
+        const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
+        try {
+          writeNew(copy, textFor(n2), durable());
+          pausePoint("claimed");
+          renameRetry(copy, revPath(dir, n2));
+        } finally {
+          removeQuietly(copy);
+        }
+        taken = true;
+      }
+    }
+    if (!taken) return false;
     pausePoint("linked");
-    mine = isCommitted(dir, n2, mark.id, deadline);
-    if (!mine) removeQuietly(name);
+    mine = isCommitted(dir, n2, id, deadline);
+    if (!mine) removeQuietly(revPath(dir, n2));
     return mine;
   } finally {
+    if (claimed !== null && !mine && !existsSync(revPath(dir, claimed))) removeQuietly(claimPath(dir, claimed));
     if (mine) afterCommit(dir, n2, foreignText);
     removeQuietly(tmp);
     if (mine) collect(dir);
@@ -301,26 +402,31 @@ function afterCommit(dir, n2, foreignText) {
 function collect(dir) {
   try {
     const revs = listRevs(dir);
-    const limit = (revs.at(-1) ?? 0) - KEEP;
+    const top = revs.at(-1) ?? 0;
+    const limit = top - KEEP;
+    let lowest = top;
     for (const r of revs) {
+      lowest = r;
       if (r >= limit) break;
       const text = readText(revPath(dir, r));
       if (text === null) continue;
       const mark = markOf(parseDoc(text));
-      if (mark && existsSync(tmpPath(dir, mark.pid, mark.id))) {
+      if (mark && existsSync(tmpPath(dir, mark.pid, mark.id)) && !stalled(dir, mark, r, top)) {
         if (processAlive(mark.pid)) break;
         unlinkSync(tmpPath(dir, mark.pid, mark.id));
       }
       unlinkSync(revPath(dir, r));
     }
-    for (const name of readdirSync(dir)) {
+    const names = readdirSync(dir);
+    for (const c of numbersOf(names, CLAIM_RE)) if (c < lowest) removeQuietly(claimPath(dir, c));
+    for (const name of names) {
       const pid = TMP_RE.exec(name)?.[1] ?? MTMP_RE.exec(name)?.[1];
       if (pid && !processAlive(Number(pid))) removeQuietly(join(dir, name));
     }
   } catch {
   }
 }
-var SETTINGS, KEEP, RETRY_DELAYS_MS, TRANSIENT, REV_RE, TMP_RE, mirrorPath, revPath, tmpPath, code, isObject, NO_LINK, turnPath, MTMP_RE;
+var SETTINGS, KEEP, STALL_LIMIT, STALL_AGE_MS, RETRY_DELAYS_MS, TRANSIENT, REV_RE, CLAIM_RE, TMP_RE, mirrorPath, revPath, tmpPath, code, isObject, durable, NO_LINK, linkSupport, claimPath, CLAIM_STALE_MS, CLAIM_PID_GRACE_MS, turnPath, MTMP_RE;
 var init_store = __esm({
   "src/store.ts"() {
     "use strict";
@@ -329,16 +435,24 @@ var init_store = __esm({
       TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 }
     };
     KEEP = 4;
+    STALL_LIMIT = 64;
+    STALL_AGE_MS = 12e4;
     RETRY_DELAYS_MS = [2, 5, 10, 20, 40, 80, 150, 300, 700];
     TRANSIENT = /* @__PURE__ */ new Set(["EBUSY", "EPERM", "EACCES"]);
-    REV_RE = /^state\.r(\d{1,15})\.json$/;
+    REV_RE = /^state\.r([1-9]\d{0,14})\.json$/;
+    CLAIM_RE = /^state\.r([1-9]\d{0,14})\.claim$/;
     TMP_RE = /^state\.t(\d+)-([0-9a-f]{24})\.json$/;
     mirrorPath = (dir) => join(dir, "state.json");
     revPath = (dir, n2) => join(dir, `state.r${n2}.json`);
     tmpPath = (dir, pid, id) => join(dir, `state.t${pid}-${id}.json`);
     code = (err) => err.code ?? "";
     isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+    durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
     NO_LINK = /* @__PURE__ */ new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
+    linkSupport = /* @__PURE__ */ new Set();
+    claimPath = (dir, n2) => join(dir, `state.r${n2}.claim`);
+    CLAIM_STALE_MS = 1e4;
+    CLAIM_PID_GRACE_MS = 2e3;
     turnPath = (dir) => join(dir, "state.turn");
     MTMP_RE = /^state\.m(\d+)-[0-9a-f]{24}\.json$/;
   }
@@ -7533,7 +7647,7 @@ function defineBound(proto, key, fn) {
     }
   });
 }
-function claim2(inst, sentinel) {
+function claim(inst, sentinel) {
   const proto = Object.getPrototypeOf(inst);
   return sentinel in proto ? void 0 : proto;
 }
@@ -7570,7 +7684,7 @@ function defineLazyInternal(inst, key, compute) {
   });
 }
 function installLazyProp(inst, key, make, enumerable) {
-  const proto = claim2(inst, key);
+  const proto = claim(inst, key);
   if (!proto)
     return;
   Object.defineProperty(proto, key, {
@@ -26440,10 +26554,14 @@ function wrongShape(parsed) {
 }
 function readCurrent(recoverCorrupt) {
   const dir = stateDir();
-  const head = readHead(dir);
+  const head = readHead(dir, recoverCorrupt);
   const raw = readText(stateFile());
   const foreign = raw !== null && !(head && markOf(parseLoose(raw)));
   const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
+  const format = head?.doc.format;
+  if (typeof format === "number" && format > FORMAT) {
+    throw new Error(`The state in ${dir} has format ${format}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
+  }
   const state = head ? fromDoc(head.doc) : foreignState ?? defaultState();
   if (head && foreignState) {
     process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
@@ -26491,7 +26609,12 @@ function parseFile(raw, recoverCorrupt) {
       return null;
     }
     const backup = `${path}.corrupted.${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
-    renameSync2(path, backup);
+    try {
+      renameSync2(path, backup);
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+      return null;
+    }
     process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})
 `);
     return null;
@@ -26505,7 +26628,7 @@ function fromDoc(p) {
     parseRecords(Object.hasOwn(p, kind) ? p[kind] : void 0, kind, out[kind], kept.records[kind]);
   }
   for (const [key, val] of Object.entries(p)) {
-    if (!KINDS.includes(key) && key !== "revision") kept.extra[key] = val;
+    if (!KINDS.includes(key) && key !== "revision" && key !== "format") kept.extra[key] = val;
   }
   unparsedOf.set(out, kept);
   return out;
@@ -26527,7 +26650,7 @@ function pruneFinished(state, now2) {
 }
 function toDoc(state) {
   const kept = unparsedOf.get(state);
-  const out = Object.assign(emptyMap(), kept?.extra);
+  const out = Object.assign(emptyMap(), kept?.extra, { format: FORMAT });
   for (const kind of KINDS) {
     out[kind] = Object.assign(emptyMap(), kept?.records[kind], state[kind]);
   }
@@ -26570,7 +26693,7 @@ async function withState(fn, opts = {}) {
   queue = next.catch(() => void 0);
   return next;
 }
-var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, sleep, isPlainObject2, BusyError, queue, inStep;
+var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, sleep, isPlainObject2, FORMAT, BusyError, queue, inStep;
 var init_state = __esm({
   "src/state.ts"() {
     "use strict";
@@ -26607,6 +26730,7 @@ var init_state = __esm({
     };
     sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+    FORMAT = 1;
     BusyError = class extends Error {
     };
     queue = Promise.resolve();

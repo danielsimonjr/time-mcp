@@ -138,6 +138,9 @@ export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promis
   return readCurrent(opts.recoverCorrupt ?? false).state;
 }
 
+/** The revision format. A revision with a higher `format` is refused, never overwritten. */
+const FORMAT = 1;
+
 interface Current { state: State; base: { n: number; id: string } | null; foreignText: string | null }
 
 /**
@@ -147,10 +150,14 @@ interface Current { state: State; base: { n: number; id: string } | null; foreig
  */
 function readCurrent(recoverCorrupt: boolean): Current {
   const dir = stateDir();
-  const head = readHead(dir);
+  const head = readHead(dir, recoverCorrupt);
   const raw = readText(stateFile());
   const foreign = raw !== null && !(head && markOf(parseLoose(raw)));
   const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
+  const format = head?.doc.format;
+  if (typeof format === "number" && format > FORMAT) {
+    throw new Error(`The state in ${dir} has format ${format}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
+  }
   const state = head ? fromDoc(head.doc) : (foreignState ?? defaultState());
   if (head && foreignState) {
     process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
@@ -199,7 +206,13 @@ function parseFile(raw: string, recoverCorrupt: boolean): State | null {
       return null;
     }
     const backup = `${path}.corrupted.${new Date().toISOString().replace(/[:.]/g, "-")}`;
-    renameSync(path, backup);
+    try {
+      renameSync(path, backup);
+    } catch (e) {
+      // Another process moved it aside first, or replaced it: either way this attempt reads no records from it.
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      return null;
+    }
     process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})\n`);
     return null;
   }
@@ -214,7 +227,7 @@ function fromDoc(p: Record<string, unknown>): State {
     parseRecords(Object.hasOwn(p, kind) ? p[kind] : undefined, kind, out[kind], kept.records[kind]);
   }
   for (const [key, val] of Object.entries(p)) {
-    if (!(KINDS as ReadonlyArray<string>).includes(key) && key !== "revision") kept.extra[key] = val;
+    if (!(KINDS as ReadonlyArray<string>).includes(key) && key !== "revision" && key !== "format") kept.extra[key] = val;
   }
   unparsedOf.set(out, kept);
   return out;
@@ -263,7 +276,7 @@ export function addRecord<K extends Kind>(state: State, kind: K, id: string, rec
 /** The document to save: unknown top-level keys and kept malformed records go back unchanged. */
 function toDoc(state: State): Record<string, unknown> {
   const kept = unparsedOf.get(state);
-  const out: Record<string, unknown> = Object.assign(emptyMap<unknown>(), kept?.extra);
+  const out: Record<string, unknown> = Object.assign(emptyMap<unknown>(), kept?.extra, { format: FORMAT });
   for (const kind of KINDS) {
     out[kind] = Object.assign(emptyMap<unknown>(), kept?.records[kind], state[kind]);
   }

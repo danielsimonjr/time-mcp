@@ -118,12 +118,12 @@ describe("commit by revision", () => {
     expect(Object.keys((await loadState()).timers).sort()).toEqual(["turn0001", "turn0002"]);
   });
 
-  it("an empty revision (a power loss) is never built over: changes fail and nothing is lost", async () => {
+  it("an empty revision (a power loss) is set aside and kept; changes go on from the newest one that parses", async () => {
     await withState((s) => { s.timers.keep0001 = timer; });
     await Bun.write(join(tmp, "state.r2.json"), "");
-    process.env.TIME_MCP_LOCK_TIMEOUT_MS = "200";
-    await expect(withState((s) => { s.timers.next0001 = timer; })).rejects.toThrow(/nothing was changed/);
-    expect(Object.keys((await loadState()).timers)).toEqual(["keep0001"]);
+    await withState((s) => { s.timers.next0001 = timer; });
+    expect(Object.keys((await loadState()).timers).sort()).toEqual(["keep0001", "next0001"]);
+    expect(names().some((f) => /^state\.r2\.json\.damaged-[0-9a-f]{12}$/.test(f))).toBe(true);
   });
 
   it("a nested withState call fails at once instead of waiting for ever", async () => {

@@ -29,10 +29,10 @@ afterEach(() => {
 
 const timer = { label: null, started_at: "2030-01-01T00:00:00.000Z", expires_at: "2030-01-01T00:05:00.000Z", cancelled_at: null };
 
-function startA(point: string): { child: ChildProcess; done: Promise<number | null>; flag: string } {
+function startA(point: string, extra: Record<string, string> = {}): { child: ChildProcess; done: Promise<number | null>; flag: string } {
   const flag = join(signals, point);
   const child = spawn(process.execPath, [CHILD, "a", "1"], {
-    env: { ...process.env, TIME_MCP_STATE_DIR: tmp, TIME_MCP_TEST_PAUSE: `${point}:${flag}` },
+    env: { ...process.env, TIME_MCP_STATE_DIR: tmp, TIME_MCP_TEST_PAUSE: `${point}:${flag}`, ...extra },
     stdio: "ignore",
     timeout: LIMIT_MS,
   });
@@ -52,15 +52,41 @@ const ids = async () => Object.keys((await loadState()).timers).sort();
 // Seeded state: a change from before both writers.
 const seed = () => withState((s) => { s.timers.seed0001 = timer; });
 
-const POINTS = ["read", "temp", "linked", "committed"] as const;
+for (const noLink of [false, true]) {
+// "claimed": the fallback holds the number's claim and has not renamed its file yet.
+const POINTS = noLink ? ["read", "temp", "claimed", "linked", "committed"] : ["read", "temp", "linked", "committed"];
+const path = noLink ? " (no hard links)" : "";
+const setPath = () => {
+  if (noLink) process.env.TIME_MCP_TEST_NO_LINK = "1";
+  else delete process.env.TIME_MCP_TEST_NO_LINK;
+};
 
-describe("a paused writer never overwrites a change made during its pause", () => {
+describe(`no partial revision is ever visible${path}`, () => {
+  beforeEach(setPath);
+  afterEach(() => { delete process.env.TIME_MCP_TEST_NO_LINK; });
+  it("while A holds its number and has not finished, no name of a revision above the seed exists", async () => {
+    await seed();
+    const a = startA(noLink ? "claimed" : "temp");
+    await waitFor(`${a.flag}.at`);
+    expect(readdirSync(tmp).filter((f) => /^state\.r\d+\.json$/.test(f))).toEqual(["state.r1.json"]);
+    writeFileSync(`${a.flag}.go`, "");
+    expect(await a.done).toBe(0);
+    expect(await ids()).toEqual(["a-0", "seed0001"]);
+  }, LIMIT_MS * 2);
+});
+
+describe(`a paused writer never overwrites a change made during its pause${path}`, () => {
+  beforeEach(setPath);
+  afterEach(() => { delete process.env.TIME_MCP_TEST_NO_LINK; });
   for (const point of POINTS) {
     it(`A pauses after "${point}", B writes, A resumes: both changes stay`, async () => {
       await seed();
       const a = startA(point);
       await waitFor(`${a.flag}.at`);
-      await withState((s) => { s.timers.b0000001 = timer; });
+      const b = withState((s) => { s.timers.b0000001 = timer; });
+      // A live claim holds its number until the rename: B waits for A there.
+      if (point === "claimed") { await Bun.sleep(200); writeFileSync(`${a.flag}.go`, ""); }
+      await b;
       writeFileSync(`${a.flag}.go`, "");
       expect(await a.done).toBe(0);
       expect(await ids()).toEqual(["a-0", "b0000001", "seed0001"]);
@@ -68,7 +94,9 @@ describe("a paused writer never overwrites a change made during its pause", () =
   }
 });
 
-describe("a writer killed at any point blocks nobody and loses nothing committed", () => {
+describe(`a writer killed at any point blocks nobody and loses nothing committed${path}`, () => {
+  beforeEach(setPath);
+  afterEach(() => { delete process.env.TIME_MCP_TEST_NO_LINK; });
   for (const point of POINTS) {
     // After the link, A's revision is committed and must survive; before it, A changed nothing.
     const committed = point === "linked" || point === "committed";
@@ -85,6 +113,21 @@ describe("a writer killed at any point blocks nobody and loses nothing committed
       // The dead writer's temporary file is removed by the next changes.
       for (let i = 0; i < 6; i++) await withState((s) => { s.timers[`c${i}000000`] = timer; });
       expect(readdirSync(tmp).filter((f) => /^state\.[tm]/.test(f))).toEqual([]);
+    }, LIMIT_MS * 2);
+  }
+});
+}
+
+describe("a writer without links and a writer with links in one folder", () => {
+  for (const point of ["read", "temp"]) {
+    it(`A (no links) pauses after "${point}", B commits by link, A resumes: both changes stay`, async () => {
+      await seed();
+      const a = startA(point, { TIME_MCP_TEST_NO_LINK: "1" });
+      await waitFor(`${a.flag}.at`);
+      await withState((s) => { s.timers.b0000001 = timer; });
+      writeFileSync(`${a.flag}.go`, "");
+      expect(await a.done).toBe(0);
+      expect(await ids()).toEqual(["a-0", "b0000001", "seed0001"]);
     }, LIMIT_MS * 2);
   }
 });

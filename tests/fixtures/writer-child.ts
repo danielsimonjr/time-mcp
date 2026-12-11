@@ -11,8 +11,12 @@ if (process.env.TIME_MCP_TEST_CLOCK_STEP === "1") {
 
 const tag = process.argv[2];
 const count = Number(process.argv[3]);
+// A step that sees its own change already in the state means that a committed change was
+// reported as lost and applied again: exit 3 (the stress counts it as a failure).
+let selfSeen = 0;
 for (let i = 0; i < count; i++) {
   await withState((s) => {
+    if (Object.hasOwn(s.timers, `${tag}-${i}`)) selfSeen++;
     s.timers[`${tag}-${i}`] = {
       label: null,
       started_at: "2030-01-01T00:00:00.000Z",
@@ -20,4 +24,8 @@ for (let i = 0; i < count; i++) {
       cancelled_at: null,
     };
   });
+}
+if (selfSeen > 0) {
+  process.stderr.write(`SELF-SEEN ${tag}: ${selfSeen}\n`);
+  process.exit(3);
 }

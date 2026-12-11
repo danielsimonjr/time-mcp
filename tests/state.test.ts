@@ -57,7 +57,7 @@ describe("loadState / saveState", () => {
     for (let i = 0; i < 3; i++) await saveState(await loadState());
     const onDisk = JSON.parse(readFileSync(join(tmp, "state.json"), "utf8"));
     expect(onDisk.futureField).toEqual({ hi: 1 });
-    expect(Object.keys(onDisk).sort()).toEqual(["alarms", "futureField", "revision", "stopwatches", "timers"]);
+    expect(Object.keys(onDisk).sort()).toEqual(["alarms", "format", "futureField", "revision", "stopwatches", "timers"]);
   });
 
   it("reads a state file that starts with a byte order mark", async () => {
