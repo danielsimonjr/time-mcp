@@ -78,8 +78,9 @@ parsing.
   process check), and that the folder is on a local file system.
   A file system without hard links (FAT, exFAT, some shares) uses an exclusive
   create instead. A revision that does not parse (a fallback write in progress,
-  or a file emptied by a power loss: no file is flushed) is skipped, and the next
-  writer takes the number above it. A writer that lost twice creates
+  or a file emptied by a power loss: no file is flushed) is skipped by readers;
+  no writer builds over it, so changes fail until it is complete or removed by
+  hand. A writer that lost twice creates
   `state.turn` so that others wait for it; this file only orders attempts, and
   a turn of a dead process or older than a quarter of the bound is ignored.
   `state.json` is a copy of the highest revision for older versions and people.

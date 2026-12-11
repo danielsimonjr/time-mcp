@@ -135,7 +135,7 @@ function readHead(dir) {
       }
       const doc = parseDoc(text);
       const mark = markOf(doc);
-      if (doc && mark && mark.n === revs[i]) return { n: mark.n, id: mark.id, doc, top: revs[revs.length - 1] };
+      if (doc && mark && mark.n === revs[i]) return { n: mark.n, id: mark.id, doc };
     }
     if (!gone) return null;
     if (pass > 100) throw new Error(`The revisions in ${dir} change too fast to read; nothing was changed`);
@@ -26449,11 +26449,7 @@ function readCurrent(recoverCorrupt) {
     process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
     mergeInto(state, foreignState);
   }
-  return { state, base: head ? { n: head.top, id: head.id } : unreadableTop(dir), foreignText: foreign ? raw : null };
-}
-function unreadableTop(dir) {
-  const top = listRevs(dir).at(-1);
-  return top === void 0 ? null : { n: top, id: "" };
+  return { state, base: head && { n: head.n, id: head.id }, foreignText: foreign ? raw : null };
 }
 function parseLoose(raw) {
   try {
