@@ -19,7 +19,7 @@
 // A `state.json` without the revision mark was written by another program.
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
+  closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
   renameSync, statSync, unlinkSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -58,7 +58,8 @@ const TMP_RE = /^state\.t(\d+)-([0-9a-f]{24})\.json$/;
 /** The mark that every revision carries under the key `revision`. */
 export interface Mark { n: number; id: string; parent: string; pid: number }
 export type Doc = Record<string, unknown>;
-export interface Head { n: number; id: string; doc: Doc }
+/** The highest complete revision; `top` is the highest number in use (above `n` only when newer files do not parse). */
+export interface Head { n: number; id: string; doc: Doc; top: number }
 
 /** The state folder. A blank TIME_MCP_STATE_DIR counts as absent. */
 export function stateDir(): string {
@@ -153,7 +154,7 @@ export function readHead(dir: string): Head | null {
       if (text === null) { gone = true; break; }
       const doc = parseDoc(text);
       const mark = markOf(doc);
-      if (doc && mark && mark.n === revs[i]) return { n: mark.n, id: mark.id, doc };
+      if (doc && mark && mark.n === revs[i]) return { n: mark.n, id: mark.id, doc, top: revs[revs.length - 1] };
     }
     if (!gone) return null;
     if (pass > 100) throw new Error(`The revisions in ${dir} change too fast to read; nothing was changed`);
@@ -175,12 +176,13 @@ function removeQuietly(path: string): void {
   try { unlinkSync(path); } catch { /* gone already, or busy: removal tries again later */ }
 }
 
-/** Write a new file that no other process can have open, and flush it to disk. */
+/** Write a new file that no other process can have open. */
 function writeNew(path: string, text: string): void {
   const fd = openSync(path, "wx");
   try {
     writeSync(fd, text);
-    fsyncSync(fd);
+    // No fsync: it costs about 80 ms per file on Windows. After a power loss a revision can be empty;
+    // readers skip it, and the next writer takes the number above it.
   } finally {
     closeSync(fd);
   }

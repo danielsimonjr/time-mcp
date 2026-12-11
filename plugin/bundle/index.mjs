@@ -40065,7 +40065,6 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
-  fsyncSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -40175,7 +40174,7 @@ function readHead(dir) {
       }
       const doc = parseDoc(text);
       const mark = markOf(doc);
-      if (doc && mark && mark.n === revs[i]) return { n: mark.n, id: mark.id, doc };
+      if (doc && mark && mark.n === revs[i]) return { n: mark.n, id: mark.id, doc, top: revs[revs.length - 1] };
     }
     if (!gone) return null;
     if (pass > 100) throw new Error(`The revisions in ${dir} change too fast to read; nothing was changed`);
@@ -40201,7 +40200,6 @@ function writeNew(path, text) {
   const fd = openSync(path, "wx");
   try {
     writeSync(fd, text);
-    fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
@@ -40453,7 +40451,11 @@ function readCurrent(recoverCorrupt) {
     process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
     mergeInto(state, foreignState);
   }
-  return { state, base: head && { n: head.n, id: head.id }, foreignText: foreign ? raw : null };
+  return { state, base: head ? { n: head.top, id: head.id } : unreadableTop(dir), foreignText: foreign ? raw : null };
+}
+function unreadableTop(dir) {
+  const top = listRevs(dir).at(-1);
+  return top === void 0 ? null : { n: top, id: "" };
 }
 function parseLoose(raw) {
   try {
@@ -40557,7 +40559,7 @@ async function commitLoop(step, save, timeoutMs) {
   let myTurn = false;
   try {
     for (let attempt = 0; ; attempt++) {
-      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, timeoutMs)) await sleep2(2);
+      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, timeoutMs / 4)) await sleep2(2);
       const cur = readCurrent(true);
       pausePoint("read");
       const result = await step(cur.state);

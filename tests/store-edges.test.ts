@@ -118,6 +118,20 @@ describe("commit by revision", () => {
     expect(Object.keys((await loadState()).timers).sort()).toEqual(["turn0001", "turn0002"]);
   });
 
+  it("an empty revision (a power loss) is skipped, and the next change takes the number above it", async () => {
+    await withState((s) => { s.timers.keep0001 = timer; });
+    await Bun.write(join(tmp, "state.r2.json"), "");
+    await withState((s) => { s.timers.next0001 = timer; });
+    expect(readHead(tmp)?.n).toBe(3);
+    expect(Object.keys((await loadState()).timers).sort()).toEqual(["keep0001", "next0001"]);
+  });
+
+  it("an empty first revision does not block the first change", async () => {
+    await Bun.write(join(tmp, "state.r1.json"), "");
+    await withState((s) => { s.timers.first001 = timer; });
+    expect(readHead(tmp)?.n).toBe(2);
+  });
+
   it("a nested withState call fails at once instead of waiting for ever", async () => {
     await expect(withState(() => withState(() => 1))).rejects.toThrow(/nested/i);
     await withState((s) => { s.timers.after001 = timer; });

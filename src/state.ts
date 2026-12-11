@@ -5,7 +5,7 @@ import { DateTime } from "luxon";
 import { z } from "zod";
 import { retentionSettings } from "./settings.js";
 export { retentionSettings };
-import { commit, markOf, mirrorPath, otherHasTurn, pausePoint, readHead, readText, releaseTurn, setting, stateDir, takeTurn } from "./store.js";
+import { commit, listRevs, markOf, mirrorPath, otherHasTurn, pausePoint, readHead, readText, releaseTurn, setting, stateDir, takeTurn } from "./store.js";
 
 // ---------------------------------------------------------------------------
 // Zod schemas for record validation
@@ -156,7 +156,13 @@ function readCurrent(recoverCorrupt: boolean): Current {
     process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
     mergeInto(state, foreignState);
   }
-  return { state, base: head && { n: head.n, id: head.id }, foreignText: foreign ? raw : null };
+  return { state, base: head ? { n: head.top, id: head.id } : unreadableTop(dir), foreignText: foreign ? raw : null };
+}
+
+/** Without a readable revision, files that do not parse (left by a power loss) still hold their numbers. */
+function unreadableTop(dir: string): { n: number; id: string } | null {
+  const top = listRevs(dir).at(-1);
+  return top === undefined ? null : { n: top, id: "" };
 }
 
 function parseLoose(raw: string): unknown {
@@ -285,8 +291,9 @@ async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: 
   let myTurn = false;
   try {
     for (let attempt = 0; ; attempt++) {
-      // Liveness only: wait while another writer that lost twice has its turn.
-      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, timeoutMs)) await sleep(2);
+      // Liveness only: wait while another writer that lost twice has its turn
+      // (a turn older than a quarter of the bound is ignored).
+      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, timeoutMs / 4)) await sleep(2);
       const cur = readCurrent(true);
       pausePoint("read");
       const result = await step(cur.state);
