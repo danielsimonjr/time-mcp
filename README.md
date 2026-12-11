@@ -65,12 +65,11 @@ parsing.
   accented labels round-trip cleanly.
 - **Changes by revision, no lock.** Each change is a new file
   `state.r<N>.json`; the highest `N` that parses is the state.
-  A writer reads revision `N`, writes the new content to its own temporary file
-  and closes it. It then claims number `N+1` with an exclusive create of
-  `state.r<N+1>.claim`, so one writer takes each number. It links the file to
-  the revision name, or renames a complete copy where hard links do not work
-  (FAT, exFAT, some shares), so a revision name appears only with its complete
-  content and the two ways never meet on one number.
+  A writer reads revision `N` and claims number `N+1` with an exclusive create
+  of `state.r<N+1>.claim`, so one writer takes each number. It writes, flushes
+  and closes a complete copy, and renames it to the revision name, so a
+  revision name appears only with its complete content. The same path works on
+  every file system (no hard links are needed).
   A writer that loses reads the new state and applies its change again.
   Every revision names its parent by a random id, so a writer that takes a
   number freed by the removal of old revisions sees that the next revision does
@@ -83,10 +82,12 @@ parsing.
   next number. A killed writer therefore blocks nobody.
   **Invariants**, each with the tests that fail when it breaks:
   1. A revision name appears only with its complete content (a closed, flushed
-     file is linked or renamed). Tests: "no partial revision is ever visible".
-  2. One writer per number: every writer takes `state.r<N>.claim` by exclusive
-     create first; a claim goes only after its revision. Tests: "a writer
-     without links and a writer with links on the same number".
+     file is renamed). Tests: "no partial revision is ever visible".
+  2. A rename replaces an existing name, so this is its only guard: only the
+     holder of a claim renames to its number, a claim is removed only after its
+     revision is gone, and a number whose revision exists is never claimed
+     again. Tests: "the rename never replaces a committed revision", "a writer
+     killed at any point".
   3. A writer that skips a claim holds a claim above it and then looks again at
      each skipped number. Tests: "a writer that skips a dead claim".
   4. A revision counts only when nothing above it exists and no live claim
@@ -101,16 +102,17 @@ parsing.
      Tests: "a damaged revision after a crash of the machine".
   8. A change is a pure function of the state it read; only the committed
      attempt's result is returned. Tests: `retry-handlers.test.ts`.
-  The design assumes atomic links, exclusive creates and renames, a local file
+  The design assumes atomic exclusive creates and renames, a local file
   system, and that all writers run on one computer.
-  **Power loss:** each revision file is flushed before it gets its name (about
-  3 ms); the folder is not flushed, so a power loss can lose the last changes
+  One change takes about 35 ms on an idle Windows computer (29 ms with
+  `TIME_MCP_FSYNC=0`): it creates and renames several small files.
+  **Power loss:** each revision file is flushed before it gets its name; the folder is not flushed, so a power loss can lose the last changes
   whose names had not reached the disk. A revision that does not parse after a
   crash is renamed to `state.r<N>.json.damaged-<id>` (never deleted), and the
   state continues from the newest revision that parses, with one warning.
   A revision with a `format` above this version's is refused with a message,
-  never overwritten. A writer that lost twice creates `state.turn` so that
-  others wait for it; this file only orders attempts.
+  never overwritten. A writer that lost 3 times in a row creates `state.turn`; others
+  wait for it for at most 250 ms; this file only orders attempts.
   Settings: `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000, range 1 to 60000) bounds
   how long a change tries again when other writers win;
   `TIME_MCP_HOOK_TIMEOUT_MS` (default 1000, range 1 to 60000) is the same bound
