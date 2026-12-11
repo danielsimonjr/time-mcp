@@ -194,7 +194,7 @@ parsing.
   hour`, `in half an hour`, `in 1.5 hours`, `2 weeks from now`) is added to the
   current instant; a day is 86400 seconds. Durations are at most 36500 days.
   A date without a time (`2026-03-10`) means 12:00 in the alarm's zone.
-- **Time phrases** (the rules of the phrase matrix test: 48 phrases, 6 reference
+- **Time phrases** (the rules of the phrase matrix test: 47 phrases, 6 reference
   instants, 6 zones, and 4 process zones). Each phrase gives one instant or one
   error. Case, extra spaces, plural and singular units do not matter.
   - A duration (`in 5 minutes`, `in 2 hours and 15 minutes`, `in 1h`, `in half
@@ -206,7 +206,7 @@ parsing.
     refused; a wall time that occurs twice takes the first occurrence.
   - A clock time alone (`5pm`, `17:00`, `5:30 PM`, `noon`, `midnight`) is its
     next occurrence: today when it is still ahead, else tomorrow.
-  - `tonight` is today at 22:00 and `this evening` is today at 20:00. `tomorrow`
+  - `tonight` is today at 22:00 (refused when it has passed); `this evening` is the next 20:00. `tomorrow`
     alone is the same wall time on the next day.
   - `friday 14:00` is the first Friday after today. `next friday` is the
     Friday of the next Monday-to-Sunday week; without a time it means 12:00.

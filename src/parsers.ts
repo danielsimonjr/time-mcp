@@ -12,6 +12,9 @@ const TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i
 const ISO_RE =
   /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?([Zz]|[+-]\d{2}:?\d{2})?\s*$/;
 
+/** Words that may stand next to a time without changing it ("at 5pm", "on friday"). */
+const FILLER_RE = /\b(?:at|on|by|around|the)\b/gi;
+
 /** The longest accepted duration, in days. Longer values leave the supported date range. */
 export const MAX_DURATION_DAYS = 36500;
 const MAX_DURATION_SECONDS = MAX_DURATION_DAYS * 86400;
@@ -139,6 +142,10 @@ export function parseAlarmTime(s: string, tzName?: string | null, now: DateTime 
   const reference = { instant: now.toJSDate(), timezone: now.setZone(zone).offset };
   const [result] = chrono.parse(s, reference, { forwardDate: true });
   if (result) {
+    // Text that chrono did not read ("tomorrow 9": the 9) would be dropped without a word and
+    // give a wrong time: refuse it. Only filler words ("at", "on", "by") may stay unread.
+    const unread = `${s.slice(0, result.index)} ${s.slice(result.index + result.text.length)}`.replace(FILLER_RE, " ").replace(/[\s,.;:!]+/g, " ").trim();
+    if (unread) throw new Error(`Could not parse alarm time: '${s}' (text not understood: '${unread}')`);
     const start = result.start;
     // An explicit zone in the text, or a relative phrase ("in 2 hours"): chrono's instant is exact.
     if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);

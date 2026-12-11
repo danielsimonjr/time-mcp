@@ -43714,6 +43714,7 @@ var RELATIVE_FROM_NOW_RE = /^\s*(.+?)\s+(?:from\s+now|later)\s*$/i;
 var TODAY_AT_RE = /^\s*today\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
 var TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
 var ISO_RE = /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?([Zz]|[+-]\d{2}:?\d{2})?\s*$/;
+var FILLER_RE = /\b(?:at|on|by|around|the)\b/gi;
 var MAX_DURATION_DAYS = 36500;
 var MAX_DURATION_SECONDS = MAX_DURATION_DAYS * 86400;
 var DurationRangeError = class extends Error {
@@ -43841,6 +43842,8 @@ function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
   const reference = { instant: now3.toJSDate(), timezone: now3.setZone(zone).offset };
   const [result] = parse4(s2, reference, { forwardDate: true });
   if (result) {
+    const unread = `${s2.slice(0, result.index)} ${s2.slice(result.index + result.text.length)}`.replace(FILLER_RE, " ").replace(/[\s,.;:!]+/g, " ").trim();
+    if (unread) throw new Error(`Could not parse alarm time: '${s2}' (text not understood: '${unread}')`);
     const start = result.start;
     if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
     return wallClock(zone, {
