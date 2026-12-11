@@ -40042,28 +40042,29 @@ function friendlyDateTime(dateTimeish) {
 
 // src/state.ts
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+var Timestamp = external_exports.string().refine((v) => DateTime.fromISO(v).isValid, "not an ISO 8601 timestamp");
 var TimerRecordSchema = external_exports.object({
   label: external_exports.string().nullable(),
-  started_at: external_exports.string().min(1),
-  expires_at: external_exports.string().min(1),
-  cancelled_at: external_exports.string().nullable(),
-  notified_at: external_exports.string().nullable().optional()
+  started_at: Timestamp,
+  expires_at: Timestamp,
+  cancelled_at: Timestamp.nullable(),
+  notified_at: Timestamp.nullable().optional()
 });
 var StopwatchRecordSchema = external_exports.object({
   label: external_exports.string().nullable(),
-  started_at: external_exports.string().min(1),
-  stopped_at: external_exports.string().nullable()
+  started_at: Timestamp,
+  stopped_at: Timestamp.nullable()
 });
 var AlarmRecordSchema = external_exports.object({
   label: external_exports.string().nullable(),
-  fires_at: external_exports.string().min(1),
-  cancelled_at: external_exports.string().nullable(),
-  notified_at: external_exports.string().nullable().optional()
+  fires_at: Timestamp,
+  cancelled_at: Timestamp.nullable(),
+  notified_at: Timestamp.nullable().optional()
 });
-var DEFAULT_STATE_KEYS = ["timers", "stopwatches", "alarms"];
+var KINDS = ["timers", "stopwatches", "alarms"];
 var ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 function isValidId(id) {
   return ID_RE.test(id) && !(id in Object.prototype);
@@ -40077,103 +40078,133 @@ function getRecord(map2, id) {
 function defaultState() {
   return { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() };
 }
-function parseRecords(raw, schema, kind) {
-  const out = emptyMap();
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+var unparsedOf = /* @__PURE__ */ new WeakMap();
+var SCHEMAS = {
+  timers: TimerRecordSchema,
+  stopwatches: StopwatchRecordSchema,
+  alarms: AlarmRecordSchema
+};
+function parseRecords(raw, kind, live, kept) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
   for (const [id, val] of Object.entries(raw)) {
-    if (!isValidId(id)) {
-      process.stderr.write(`time-mcp: dropped ${kind} record with invalid id ${JSON.stringify(id)}
-`);
+    const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
+    if (result?.success) {
+      live[id] = result.data;
       continue;
     }
-    const result = schema.safeParse(val);
-    if (result.success) {
-      out[id] = result.data;
-    } else {
-      process.stderr.write(
-        `time-mcp: dropped malformed ${kind} record '${id}': ${result.error.message}
+    kept[id] = val;
+    const reason = result ? result.error.message : "invalid id";
+    process.stderr.write(
+      `time-mcp: malformed ${kind} record ${JSON.stringify(id)} is kept unchanged in the state file and not shown (${reason})
 `
-      );
-    }
+    );
   }
-  return out;
 }
 function stateDir() {
-  return process.env.TIME_MCP_STATE_DIR ?? join(homedir(), ".time-mcp");
+  const fromEnv = process.env.TIME_MCP_STATE_DIR?.trim();
+  return fromEnv ? fromEnv : join(homedir(), ".time-mcp");
 }
 function stateFile() {
   return join(stateDir(), "state.json");
 }
 function makeId() {
-  return randomBytes(6).toString("base64url");
-}
-async function loadState() {
-  const path = stateFile();
-  let raw;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch {
-    return defaultState();
+  for (; ; ) {
+    const id = randomBytes(6).toString("base64url");
+    if (!/^\d+$/.test(id)) return id;
   }
+}
+var RETRIES = 3;
+var BACKOFF_MS = 10;
+var TRANSIENT = /* @__PURE__ */ new Set(["EBUSY", "EPERM", "EACCES"]);
+var sleep2 = (ms) => new Promise((r) => setTimeout(r, ms));
+async function readRaw(path) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (err) {
+      const code = err.code ?? "";
+      if (code === "ENOENT") return null;
+      if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
+        await sleep2(BACKOFF_MS * 2 ** attempt);
+        continue;
+      }
+      throw new Error(
+        `Cannot read the state file ${path} (${code || err.message}); nothing was changed`,
+        { cause: err }
+      );
+    }
+  }
+}
+async function loadState(opts = {}) {
+  const path = stateFile();
+  const raw = await readRaw(path);
+  const out = defaultState();
+  if (raw === null) return out;
   let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    const backup = `${path}.corrupted.${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
-    try {
-      renameSync(path, backup);
-    } catch {
-    }
-    process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${err.message})
+    const why = err.message;
+    if (!opts.recoverCorrupt) {
+      process.stderr.write(`time-mcp: state.json failed to parse; showing an empty state (${why})
 `);
-    return defaultState();
+      return out;
+    }
+    const backup = `${path}.corrupted.${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}`;
+    renameSync(path, backup);
+    process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})
+`);
+    return out;
   }
-  const out = defaultState();
+  const kept = { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() };
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const p = parsed;
-    out.timers = parseRecords(p[DEFAULT_STATE_KEYS[0]], TimerRecordSchema, "timer");
-    out.stopwatches = parseRecords(p[DEFAULT_STATE_KEYS[1]], StopwatchRecordSchema, "stopwatch");
-    out.alarms = parseRecords(p[DEFAULT_STATE_KEYS[2]], AlarmRecordSchema, "alarm");
+    for (const kind of KINDS) {
+      parseRecords(Object.hasOwn(p, kind) ? p[kind] : void 0, kind, out[kind], kept[kind]);
+    }
   }
+  unparsedOf.set(out, kept);
   return out;
 }
-var REPLACE_RETRIES = 3;
-var REPLACE_BACKOFF_MS = 10;
 async function saveState(state) {
   const dir = stateDir();
   mkdirSync(dir, { recursive: true });
-  const trimmed = {
-    timers: state.timers,
-    stopwatches: state.stopwatches,
-    alarms: state.alarms
-  };
+  const kept = unparsedOf.get(state);
+  const trimmed = {};
+  for (const kind of KINDS) {
+    trimmed[kind] = Object.assign(emptyMap(), kept?.[kind], state[kind]);
+  }
   const tmp = join(dir, `.state-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
-  writeFileSync(tmp, JSON.stringify(trimmed, null, 2), { encoding: "utf8" });
   const target = stateFile();
-  for (let attempt = 0; attempt < REPLACE_RETRIES; attempt++) {
-    try {
-      renameSync(tmp, target);
-      return;
-    } catch (err) {
-      const code = err.code;
-      if ((code === "EBUSY" || code === "EPERM") && attempt < REPLACE_RETRIES - 1) {
-        await new Promise((r) => setTimeout(r, REPLACE_BACKOFF_MS * 2 ** attempt));
-        continue;
-      }
-      process.stderr.write(`time-mcp: save_state failed: ${err.message}
-`);
+  try {
+    writeFileSync(tmp, JSON.stringify(trimmed, null, 2), { encoding: "utf8" });
+    for (let attempt = 0; ; attempt++) {
       try {
-        renameSync(tmp, tmp + ".failed");
-      } catch {
+        renameSync(tmp, target);
+        return;
+      } catch (err) {
+        const code = err.code ?? "";
+        if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
+          await sleep2(BACKOFF_MS * 2 ** attempt);
+          continue;
+        }
+        throw err;
       }
-      throw err;
     }
+  } catch (err) {
+    process.stderr.write(`time-mcp: save_state failed: ${err.message}
+`);
+    try {
+      unlinkSync(tmp);
+    } catch {
+    }
+    throw err;
   }
 }
 var queue = Promise.resolve();
 async function withState(fn) {
   const next = queue.then(async () => {
-    const s2 = await loadState();
+    const s2 = await loadState({ recoverCorrupt: true });
     const result = await fn(s2);
     await saveState(s2);
     return result;

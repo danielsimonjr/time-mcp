@@ -1,32 +1,36 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DateTime } from "luxon";
 import { z } from "zod";
 
 // ---------------------------------------------------------------------------
 // Zod schemas for record validation
 // ---------------------------------------------------------------------------
 
+/** An ISO 8601 timestamp that Luxon can read. */
+const Timestamp = z.string().refine((v) => DateTime.fromISO(v).isValid, "not an ISO 8601 timestamp");
+
 const TimerRecordSchema = z.object({
   label: z.string().nullable(),
-  started_at: z.string().min(1),
-  expires_at: z.string().min(1),
-  cancelled_at: z.string().nullable(),
-  notified_at: z.string().nullable().optional(),
+  started_at: Timestamp,
+  expires_at: Timestamp,
+  cancelled_at: Timestamp.nullable(),
+  notified_at: Timestamp.nullable().optional(),
 });
 
 const StopwatchRecordSchema = z.object({
   label: z.string().nullable(),
-  started_at: z.string().min(1),
-  stopped_at: z.string().nullable(),
+  started_at: Timestamp,
+  stopped_at: Timestamp.nullable(),
 });
 
 const AlarmRecordSchema = z.object({
   label: z.string().nullable(),
-  fires_at: z.string().min(1),
-  cancelled_at: z.string().nullable(),
-  notified_at: z.string().nullable().optional(),
+  fires_at: Timestamp,
+  cancelled_at: Timestamp.nullable(),
+  notified_at: Timestamp.nullable().optional(),
 });
 
 export type TimerRecord = z.infer<typeof TimerRecordSchema>;
@@ -39,7 +43,8 @@ export interface State {
   alarms: Record<string, AlarmRecord>;
 }
 
-const DEFAULT_STATE_KEYS: ReadonlyArray<keyof State> = ["timers", "stopwatches", "alarms"];
+type Kind = keyof State;
+const KINDS: ReadonlyArray<Kind> = ["timers", "stopwatches", "alarms"];
 
 // Record ids are caller strings. They index maps that have no prototype, they
 // are read with an own-key test, and they must match this format. A name of an
@@ -64,102 +69,143 @@ function defaultState(): State {
   return { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() };
 }
 
-function parseRecords<T>(
-  raw: unknown,
-  schema: z.ZodType<T>,
-  kind: string,
-): Record<string, T> {
-  const out = emptyMap<T>();
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+// Records that fail validation are not shown by any tool. They stay attached to
+// the loaded state and saveState writes them back unchanged, so no save loses them.
+type Unparsed = Record<Kind, Record<string, unknown>>;
+const unparsedOf = new WeakMap<State, Unparsed>();
+
+const SCHEMAS: Record<Kind, z.ZodType<unknown>> = {
+  timers: TimerRecordSchema,
+  stopwatches: StopwatchRecordSchema,
+  alarms: AlarmRecordSchema,
+};
+
+function parseRecords(raw: unknown, kind: Kind, live: Record<string, unknown>, kept: Record<string, unknown>): void {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
   for (const [id, val] of Object.entries(raw as Record<string, unknown>)) {
-    if (!isValidId(id)) {
-      process.stderr.write(`time-mcp: dropped ${kind} record with invalid id ${JSON.stringify(id)}\n`);
+    const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
+    if (result?.success) {
+      live[id] = result.data;
       continue;
     }
-    const result = schema.safeParse(val);
-    if (result.success) {
-      out[id] = result.data;
-    } else {
-      process.stderr.write(
-        `time-mcp: dropped malformed ${kind} record '${id}': ${result.error.message}\n`,
-      );
-    }
+    kept[id] = val;
+    const reason = result ? result.error.message : "invalid id";
+    process.stderr.write(
+      `time-mcp: malformed ${kind} record ${JSON.stringify(id)} is kept unchanged in the state file and not shown (${reason})\n`,
+    );
   }
-  return out;
 }
 
-function stateDir(): string {
-  return process.env.TIME_MCP_STATE_DIR ?? join(homedir(), ".time-mcp");
+/** The state folder. A blank TIME_MCP_STATE_DIR counts as absent. */
+export function stateDir(): string {
+  const fromEnv = process.env.TIME_MCP_STATE_DIR?.trim();
+  return fromEnv ? fromEnv : join(homedir(), ".time-mcp");
 }
 
-function stateFile(): string {
+export function stateFile(): string {
   return join(stateDir(), "state.json");
 }
 
+/** An 8-character base64url id. All-digit ids are skipped: they would sort before other keys. */
 export function makeId(): string {
-  return randomBytes(6).toString("base64url");
+  for (;;) {
+    const id = randomBytes(6).toString("base64url");
+    if (!/^\d+$/.test(id)) return id;
+  }
 }
 
-export async function loadState(): Promise<State> {
-  const path = stateFile();
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8");
-  } catch {
-    return defaultState();
+const RETRIES = 3;
+const BACKOFF_MS = 10;
+const TRANSIENT = new Set(["EBUSY", "EPERM", "EACCES"]);
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Raw file text, or null when the file does not exist. Any other error throws. */
+async function readRaw(path: string): Promise<string | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      if (code === "ENOENT") return null;
+      if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
+        await sleep(BACKOFF_MS * 2 ** attempt);
+        continue;
+      }
+      throw new Error(
+        `Cannot read the state file ${path} (${code || (err as Error).message}); nothing was changed`,
+        { cause: err },
+      );
+    }
   }
+}
+
+/**
+ * Load the state. This function writes nothing. A missing file gives an empty
+ * state; any other read error throws. A file that is not valid JSON gives an
+ * empty state with a warning; with recoverCorrupt (mutating callers only) the
+ * file is first moved to a .corrupted.<time> backup.
+ */
+export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promise<State> {
+  const path = stateFile();
+  const raw = await readRaw(path);
+  const out = defaultState();
+  if (raw === null) return out;
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    const backup = `${path}.corrupted.${new Date().toISOString().replace(/[:.]/g, "-")}`;
-    try {
-      renameSync(path, backup);
-    } catch {
-      // best effort — if the rename fails we still log + continue
+    const why = (err as Error).message;
+    if (!opts.recoverCorrupt) {
+      process.stderr.write(`time-mcp: state.json failed to parse; showing an empty state (${why})\n`);
+      return out;
     }
-    process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${(err as Error).message})\n`);
-    return defaultState();
+    const backup = `${path}.corrupted.${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    renameSync(path, backup);
+    process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})\n`);
+    return out;
   }
-  const out = defaultState();
+  const kept: Unparsed = { timers: emptyMap(), stopwatches: emptyMap(), alarms: emptyMap() };
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const p = parsed as Record<string, unknown>;
-    out.timers = parseRecords(p[DEFAULT_STATE_KEYS[0]], TimerRecordSchema, "timer");
-    out.stopwatches = parseRecords(p[DEFAULT_STATE_KEYS[1]], StopwatchRecordSchema, "stopwatch");
-    out.alarms = parseRecords(p[DEFAULT_STATE_KEYS[2]], AlarmRecordSchema, "alarm");
+    for (const kind of KINDS) {
+      parseRecords(Object.hasOwn(p, kind) ? p[kind] : undefined, kind, out[kind], kept[kind]);
+    }
   }
+  unparsedOf.set(out, kept);
   return out;
 }
-
-const REPLACE_RETRIES = 3;
-const REPLACE_BACKOFF_MS = 10;
 
 export async function saveState(state: State): Promise<void> {
   const dir = stateDir();
   mkdirSync(dir, { recursive: true });
-  // Trim to known keys before serializing — drops unknown top-level fields.
-  const trimmed: State = {
-    timers: state.timers,
-    stopwatches: state.stopwatches,
-    alarms: state.alarms,
-  };
+  // Known keys only: unknown top-level fields are dropped. Kept malformed records go back unchanged.
+  const kept = unparsedOf.get(state);
+  const trimmed = {} as Record<Kind, Record<string, unknown>>;
+  for (const kind of KINDS) {
+    trimmed[kind] = Object.assign(emptyMap<unknown>(), kept?.[kind], state[kind]);
+  }
   const tmp = join(dir, `.state-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`);
-  writeFileSync(tmp, JSON.stringify(trimmed, null, 2), { encoding: "utf8" });
   const target = stateFile();
-  for (let attempt = 0; attempt < REPLACE_RETRIES; attempt++) {
-    try {
-      renameSync(tmp, target);
-      return;
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if ((code === "EBUSY" || code === "EPERM") && attempt < REPLACE_RETRIES - 1) {
-        await new Promise((r) => setTimeout(r, REPLACE_BACKOFF_MS * 2 ** attempt));
-        continue;
+  try {
+    writeFileSync(tmp, JSON.stringify(trimmed, null, 2), { encoding: "utf8" });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(tmp, target);
+        return;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code ?? "";
+        if (TRANSIENT.has(code) && attempt < RETRIES - 1) {
+          await sleep(BACKOFF_MS * 2 ** attempt);
+          continue;
+        }
+        throw err;
       }
-      process.stderr.write(`time-mcp: save_state failed: ${(err as Error).message}\n`);
-      try { renameSync(tmp, tmp + ".failed"); } catch { /* cleanup best effort */ }
-      throw err;
     }
+  } catch (err) {
+    process.stderr.write(`time-mcp: save_state failed: ${(err as Error).message}\n`);
+    try { unlinkSync(tmp); } catch { /* the temporary file may not exist */ }
+    throw err;
   }
 }
 
@@ -167,7 +213,7 @@ let queue: Promise<unknown> = Promise.resolve();
 
 export async function withState<T>(fn: (s: State) => Promise<T> | T): Promise<T> {
   const next = queue.then(async () => {
-    const s = await loadState();
+    const s = await loadState({ recoverCorrupt: true });
     const result = await fn(s);
     await saveState(s);
     return result;

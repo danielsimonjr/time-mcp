@@ -71,10 +71,10 @@ describe("loadState / saveState", () => {
     expect(raw).toContain("  \"timers\": {");      // 2-space indent
   });
 
-  it("backs up corrupted state.json and logs to stderr", async () => {
+  it("backs up corrupted state.json and logs to stderr (mutating callers only)", async () => {
     writeFileSync(join(tmp, "state.json"), "{not valid json");
     const { loadState } = await import("../src/state.js");
-    const s = await loadState();
+    const s = await loadState({ recoverCorrupt: true });
     expect(s).toEqual({ timers: {}, stopwatches: {}, alarms: {} });
     const backup = readdirSync(tmp).find((f) => f.startsWith("state.json.corrupted."));
     expect(backup).toBeDefined();
