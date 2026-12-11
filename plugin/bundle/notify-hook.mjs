@@ -259,13 +259,16 @@ function claimByRename(dir, n2) {
   for (let m = n2; ; m++) {
     try {
       writeNew(claimPath(dir, m), String(process.pid));
-      if (!existsSync(revPath(dir, m))) return m;
+      let stale = existsSync(revPath(dir, m));
+      for (let k = n2; k < m && !stale; k++) stale = existsSync(revPath(dir, k)) || claimLive(dir, k);
+      if (!stale) return m;
       removeQuietly(claimPath(dir, m));
       return null;
     } catch (err) {
       if (code(err) !== "EEXIST") throw err;
     }
     if (existsSync(revPath(dir, m)) || claimLive(dir, m)) return null;
+    pausePoint("skipped");
   }
 }
 function isCommitted(dir, n2, id, deadline) {

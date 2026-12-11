@@ -326,14 +326,19 @@ function claimByRename(dir: string, n: number): number | null {
   for (let m = n; ; m++) {
     try {
       writeNew(claimPath(dir, m), String(process.pid));
-      // A writer with links takes a number without a claim: never rename onto its revision.
-      if (!existsSync(revPath(dir, m))) return m;
+      // Holding claim m, look again at each skipped number: a writer may have taken one
+      // after it looked dead. Any later commit below m now sees this live claim above it and
+      // waits for it (the commit test), so one look after the claim closes the race.
+      let stale = existsSync(revPath(dir, m));
+      for (let k = n; k < m && !stale; k++) stale = existsSync(revPath(dir, k)) || claimLive(dir, k);
+      if (!stale) return m;
       removeQuietly(claimPath(dir, m));
       return null;
     } catch (err) {
       if (code(err) !== "EEXIST") throw err;
     }
     if (existsSync(revPath(dir, m)) || claimLive(dir, m)) return null;
+    pausePoint("skipped");
   }
 }
 

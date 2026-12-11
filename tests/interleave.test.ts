@@ -118,6 +118,21 @@ describe(`a writer killed at any point blocks nobody and loses nothing committed
 });
 }
 
+describe("a writer that skips a dead claim", () => {
+  it("A skips the dead claim of number 2 and pauses; B takes number 2 and commits; A resumes: both changes stay", async () => {
+    await seed();
+    const dead = Bun.spawnSync([process.execPath, "-e", "0"]).pid;
+    writeFileSync(join(tmp, "state.r2.claim"), String(dead));
+    const a = startA("skipped");
+    await waitFor(`${a.flag}.at`);
+    rmSync(join(tmp, "state.r2.claim")); // the dead claim goes (as removal or a loser's cleanup does)
+    await withState((s) => { s.timers.b0000001 = timer; }); // takes and commits number 2
+    writeFileSync(`${a.flag}.go`, "");
+    expect(await a.done).toBe(0);
+    expect(await ids()).toEqual(["a-0", "b0000001", "seed0001"]);
+  }, LIMIT_MS * 2);
+});
+
 describe("a writer without links and a writer with links on the same number", () => {
   it("A (no links) holds the claim of number 2 and has not renamed; B (links) commits; A resumes: both changes stay", async () => {
     await seed();
