@@ -136,8 +136,12 @@ async function underGuard<T>(lockPath: string, staleMs: number, deadline: number
     const info = readInfo(guard);
     if (info && Math.abs(Date.now() - info.at) > staleMs) {
       // Left by a process that crashed while it held the guard.
-      try { unlinkSync(guard); } catch { /* another waiter removed it */ }
-      continue;
+      try {
+        unlinkSync(guard);
+        continue;
+      } catch {
+        // Not removable now (or removed by another waiter): wait, within the deadline.
+      }
     }
     if (Date.now() >= deadline) return undefined;
     await pause();

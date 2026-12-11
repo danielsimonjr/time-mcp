@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockSettings, withFileLock } from "../src/lock.js";
@@ -89,6 +90,22 @@ describe("lock edge cases", () => {
     await expect(withFileLock(join(tmp, "no-such-dir", "x.lock"), async () => 1)).rejects.toThrow(/cannot create the lock file/i);
     expect(Date.now() - t0).toBeLessThan(1000);
   });
+
+  it("a stale guard that cannot be removed does not hang the process", () => {
+    // A folder in place of the guard: unlink fails every time. The child must still finish.
+    const guard = `${lockPath()}.guard`;
+    mkdirSync(guard);
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(guard, old, old);
+    const r = spawnSync(process.execPath, [join(import.meta.dir, "fixtures", "guard-child.ts")], {
+      env: { ...process.env, TIME_MCP_STATE_DIR: tmp, TIME_MCP_LOCK_TIMEOUT_MS: "300", TIME_MCP_LOCK_STALE_MS: "1000" },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    expect(r.error).toBeUndefined(); // not killed by the timeout
+    expect(r.stdout).toBe("done");
+    rmdirSync(guard);
+  }, 20_000);
 
   it("the guard serialises a stale-lock break with a new owner", async () => {
     // Two waiters see the same dead lock. Whatever the order, at most one holds the lock at a time.
