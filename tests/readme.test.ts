@@ -44,3 +44,11 @@ describe("D8: the registration and hook text match the code", () => {
     expect(section).toContain("`TIME_MCP_STATE_DIR`");
   });
 });
+
+describe("the newer-format text matches the code", () => {
+  it("says that the tools answer with one message and that the hook prints nothing", () => {
+    expect(flat).toContain("Every tool answers with one message");
+    expect(flat).toContain("The hook prints nothing and exits 0");
+    expect(flat).not.toContain("by every tool and by the hook with one message");
+  });
+});

@@ -62,6 +62,14 @@ describe("D5: every numeric setting warns once when its text falls back to the d
     });
   }
 
+  it("a text with a newline cannot forge a stderr line, and an unsafe code point is cleaned", () => {
+    process.env.TIME_MCP_MAX_RECORDS = `abc\ntime-mcp: forged line\u{202E}${uniq}`;
+    setting("TIME_MCP_MAX_RECORDS");
+    expect(warnings()).toHaveLength(1);
+    expect(warnings()[0].split("\n")).toHaveLength(2); // the text and the end of the line
+    expect(warnings()[0]).not.toContain("\u{202E}");
+  });
+
   it("the out-of-range values are held to the range, and a whole-number setting rounds down", () => {
     process.env.TIME_MCP_HOOK_MAX_LINES = "2.9";
     expect(setting("TIME_MCP_HOOK_MAX_LINES")).toBe(2);

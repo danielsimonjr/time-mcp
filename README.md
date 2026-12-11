@@ -110,13 +110,22 @@ parsing.
   whose names had not reached the disk. A revision that does not parse after a
   crash is renamed to `state.r<N>.json.damaged-<id>` (never deleted), and the
   state continues from the newest revision that parses, with one warning.
-  A revision or a `state.json` with a `format` above this version's is refused
-  by every tool and by the hook with one message, and nothing is written (it
-  is not moved aside as a corrupt file). A writer that lost 3 times in a row creates `state.turn`; others
+  **A newer format.** A revision or a `state.json` with a `format` above this
+  version's, or with a `format` that is not a number (`"2"`, `true`, `null`,
+  `[2]`), is refused before anything else is judged. A missing `format` means
+  format 1. Every tool answers with one message (`The state in <folder> has
+  format <value>, newer than this version reads (1); update time-mcp. Nothing
+  was changed`). The hook prints nothing and exits 0. Nothing is written,
+  renamed or moved aside; a revision whose revision mark this version cannot
+  read is refused the same way, and is not treated as damaged.
+  A writer that lost 3 times in a row creates `state.turn`; others
   wait for it for at most 250 ms; this file only orders attempts.
   `TIME_MCP_LOCK_TIMEOUT_MS` is one bound for the whole change: the deadline
-  is set once, when the change starts, and a change that gave up is not tried
-  again. The settings are in the table under **Settings** below.
+  is set once, when the call arrives, so the wait for other changes of the
+  same process counts, and a call whose deadline passed in that queue fails
+  without running. A change that gave up is not tried again. A wait between
+  two attempts is at most one eighth of the time that is left. The settings
+  are in the table under **Settings** below.
   `TIME_MCP_FSYNC` (default on; `0` turns the flush off) controls the flush.
   **With time-mcp 0.5.0 in the same folder:** 0.5.0 reads and writes only
   `state.json`, the copy of the highest revision, and drops the revision mark
@@ -181,12 +190,19 @@ parsing.
   with an own-key test from maps that have no prototype. A start tool accepts
   a label of at most 200 characters (code points). Every tool result and every
   hook line cleans each label, each id and each text that the caller typed
-  (an id, a time zone, a duration, a time) with one function: control
-  characters, line separators, bidi controls, tag characters, variation
-  selectors, the soft hyphen and other invisible characters become a space (the
-  zero-width joiner stays), and a text above 200 characters is cut to 200 and
-  ends with `...`. A label that another program wrote into the state file is
-  cleaned when it is printed; the file keeps it as it was.
+  (an id, a time zone, a duration, a time) with one function. Every code point
+  of the Unicode properties `Default_Ignorable_Code_Point`, `Cc`, `Cf`, `Cs`
+  (a lone surrogate), `Co`, `Cn`, `Zl` and `Zp` becomes a space, so the engine
+  covers new code points: control characters, line separators, bidi controls,
+  tag characters, variation selectors, the soft hyphen and other invisible
+  characters. Two exceptions keep emoji whole: U+200D stays only between two
+  pictographs, and U+FE0F stays only after a pictograph (or after `0-9`, `#`,
+  `*` before a keycap). A text above 200 characters is cut to 200 and ends with
+  `...`. A label that another program wrote into the state file is cleaned when
+  it is printed; the file keeps it as it was. The server also answers an
+  unknown tool name itself, with the cleaned name, and cleans the text of every
+  error result. A message of the JSON parser that quotes the state file, and
+  the text of a setting that is not a number, are cleaned on stderr too.
 - **Time zones.** Every tool accepts IANA names only (not `UTC+5`). A missing or
   blank `timezone` means the tool's default zone. An invalid one gives
   `Unknown IANA timezone: '<name>'`.

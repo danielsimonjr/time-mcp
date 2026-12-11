@@ -50,6 +50,27 @@ describe("D6: one deadline for the whole change", () => {
     expect(readdirSync(tmp)).toEqual([]);
   });
 
+  it("five concurrent calls with every claim busy all end within the bound plus one retry interval", async () => {
+    // The deadline starts when a call arrives, so a call that waits in the queue does not get a bound of its own.
+    const t0 = performance.now();
+    const ends = await underPerpetualContention(() =>
+      Promise.all(Array.from({ length: 5 }, () => HANDLERS.timer_start({ duration: "5m" }).then(() => -1, () => performance.now() - t0))),
+    );
+    for (const ms of ends) {
+      expect(ms).toBeGreaterThanOrEqual(0); // every call failed
+      expect(ms).toBeLessThan(450);
+    }
+  });
+
+  it("a call whose deadline passed while it waited in the queue fails without running", async () => {
+    let ran = false;
+    const slow = withState(async () => { await Bun.sleep(150); }, { timeoutMs: 5000 });
+    const queued = withState(() => { ran = true; }, { timeoutMs: 50 });
+    await expect(queued).rejects.toThrow(/within 50 ms/);
+    await slow;
+    expect(ran).toBe(false);
+  });
+
   it("an explicit bound of a change is one bound too", async () => {
     const t0 = performance.now();
     await underPerpetualContention(() => expect(withState(() => undefined, { timeoutMs: 200 })).rejects.toThrow(/within 200 ms/));

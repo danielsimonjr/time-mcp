@@ -7,7 +7,9 @@
 //     held to the range from `min` to `max`, without a warning; a whole-number setting then
 //     rounds down.
 // The table in the README lists the same names, defaults and ranges; tests/readme.test.ts
-// compares the two. This module imports nothing: the notify hook reads it on every prompt.
+// compares the two. This module imports only text.ts, which imports nothing: the notify hook reads
+// it on every prompt.
+import { printable } from "./text.js";
 
 export interface Range { def: number; min: number; max: number; whole?: boolean }
 
@@ -42,7 +44,7 @@ export function setting(name: SettingName): number {
   if (!(n > 0)) {
     if (!warned.has(`${name}=${raw}`)) {
       warned.add(`${name}=${raw}`); // once for each text in a process: the code reads a setting often
-      process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number; using ${range.def}\n`);
+      process.stderr.write(`time-mcp: ${name}='${printable(raw)}' is not a positive number; using ${range.def}\n`); // the text can hold a newline
     }
     return range.def;
   }

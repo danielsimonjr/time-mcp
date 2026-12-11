@@ -7,7 +7,7 @@ import { retentionSettings } from "./settings.js";
 import { printable } from "./text.js";
 import { testSwitch } from "./test-switch.js";
 export { retentionSettings };
-import { commit, markOf, mirrorPath, otherHasTurn, pausePoint, readHead, readText, releaseTurn, setting, stateDir, takeTurn } from "./store.js";
+import { commit, FORMAT, markOf, mirrorPath, otherHasTurn, pausePoint, readHead, readText, refuseNewerFormat, releaseTurn, setting, stateDir, takeTurn } from "./store.js";
 
 // ---------------------------------------------------------------------------
 // Zod schemas for record validation
@@ -185,9 +185,6 @@ export async function viewState(): Promise<State> {
   return state;
 }
 
-/** The revision format. A revision with a higher `format` is refused, never overwritten. */
-const FORMAT = 1;
-
 interface Current { state: State; base: { n: number; id: string } | null; foreignText: string | null }
 
 /**
@@ -197,8 +194,7 @@ interface Current { state: State; base: { n: number; id: string } | null; foreig
  */
 function readCurrent(recoverCorrupt: boolean): Current {
   const dir = stateDir();
-  const head = readHead(dir, recoverCorrupt);
-  if (head) refuseNewerFormat(head.doc);
+  const head = readHead(dir, recoverCorrupt); // refuses a newer format before any damage is judged
   const raw = readText(stateFile());
   const foreign = raw !== null && !(head && (raw === head.text || markOf(parseLoose(raw)))); // a copy that equals the revision needs no parse
   const foreignDoc = foreign ? parseFile(raw, recoverCorrupt) : null; // refuses a newer format first
@@ -215,17 +211,6 @@ function parseLoose(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
-/**
- * Refuse a document of a newer format, wherever it comes from (a revision, or a state.json of
- * another program). Nothing is written before this check: a newer file is not corrupt, so it is
- * not moved aside either.
- */
-function refuseNewerFormat(doc: unknown): void {
-  const format = isPlainObject(doc) ? doc.format : undefined;
-  if (typeof format === "number" && format > FORMAT) {
-    throw new Error(`The state in ${stateDir()} has format ${format}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
-  }
-}
 
 /**
  * Merge records of `from` into `into`. A record only gains values (a cancel,
@@ -238,7 +223,11 @@ function mergeInto(into: State, from: State): void {
     for (const [id, rec] of Object.entries(from[kind] as Record<string, Record<string, unknown>>)) {
       const have = target[id];
       if (!have) { target[id] = rec; continue; }
-      for (const [k, v] of Object.entries(rec)) if (have[k] == null && v != null) have[k] = v;
+      // An own-key test and a defined property: a key named like an Object.prototype member ('constructor',
+      // '__proto__', 'toString') is a key of the record, not a member that it inherits.
+      for (const [k, v] of Object.entries(rec)) {
+        if (v != null && (!Object.hasOwn(have, k) || have[k] == null)) Object.defineProperty(have, k, { value: v, enumerable: true, writable: true, configurable: true });
+      }
     }
     const keptFrom = unparsedOf.get(from)?.records[kind];
     const keptInto = unparsedOf.get(into)?.records[kind];
@@ -258,10 +247,10 @@ function parseFile(raw: string, recoverCorrupt: boolean): Record<string, unknown
     // A byte order mark (written by some editors) is not part of the JSON text.
     parsed = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
   } catch (err) {
-    why = (err as Error).message;
+    why = printable((err as Error).message); // the engine message can quote a piece of the file
   }
   if (why === null) {
-    refuseNewerFormat(parsed);
+    refuseNewerFormat(stateDir(), parsed);
     // Valid JSON of the wrong shape is handled as a corrupt file: a save would lose it.
     why = wrongShape(parsed);
   }
@@ -379,6 +368,9 @@ export const roundsLost: number[] = [];
 const TURN_AFTER = Number(testSwitch("TIME_MCP_TEST_TURN_AFTER")) || 3;
 const TURN_LEASE_MS = Number(testSwitch("TIME_MCP_TEST_TURN_LEASE_MS")) || 250;
 
+/** A wait between two attempts is at most this share of the time that is left before the deadline. */
+const BACKOFF_SHARE = 8;
+
 /** Thrown when other writers won every attempt until the bound. Nothing was changed. */
 export class BusyError extends Error {}
 
@@ -393,6 +385,10 @@ export class BusyError extends Error {}
 async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: T) => boolean, deadline: number, timeoutMs: number): Promise<T> {
   const dir = stateDir();
   let myTurn = false;
+  // A call that waited in the queue of this process until its deadline passed does not run at all.
+  if (performance.now() >= deadline) {
+    throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (the call waited for other changes of this process); nothing was changed, and the call is safe to repeat`);
+  }
   try {
     for (let attempt = 0; ; attempt++) {
       // Liveness only: wait while another writer that lost TURN_AFTER times in a row has the turn
@@ -412,9 +408,10 @@ async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: 
         throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (${attempt + 1} attempts: other processes changed it first, or the disk is slow); nothing was changed, and the call is safe to repeat`);
       }
       // Waits grow with consecutive losses (at most 100 ms); after TURN_AFTER losses the writer asks for the turn.
-      // A wait never runs past the deadline.
+      // A wait is also at most 1/BACKOFF_SHARE of the time that is left, so it never runs past the deadline
+      // and the last attempts of a short bound come close together.
       if (!myTurn && attempt + 1 >= TURN_AFTER) myTurn = takeTurn(dir);
-      await sleep(Math.min(Math.random() * Math.min(100, 4 * 2 ** attempt), Math.max(0, deadline - performance.now())));
+      await sleep(Math.min(Math.random() * Math.min(100, 4 * 2 ** attempt), Math.max(0, deadline - performance.now()) / BACKOFF_SHARE));
     }
   } finally {
     if (myTurn) releaseTurn(dir);
@@ -442,28 +439,27 @@ const inStep = new AsyncLocalStorage<boolean>();
  * Load, change and save the state as one step (see store.ts). An in-process
  * queue orders the calls of this process. `fn` can run more than once, each
  * time on a fresh copy of the newest state: it must change only that copy.
- * The change has one deadline, `timeoutMs` after it starts to run (a time on the monotonic
- * clock, computed once); a change that gave up is not tried again, and its error says that
- * nothing was changed.
+ * The change has one deadline, `timeoutMs` after the call arrives (a time on the monotonic
+ * clock, computed once, so the wait in the queue counts); a change that gave up is not tried
+ * again, and its error says that nothing was changed.
  */
 export async function withState<T>(
   fn: (s: State) => Promise<T> | T,
   opts: { saveIf?: (result: T) => boolean; timeoutMs?: number } = {},
 ): Promise<T> {
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
-  const run = () => {
-    const timeoutMs = opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS");
-    return commitLoop(
-      (s) => {
-        // Before fn: fn sees no settled record older than the retention period.
-        pruneFinished(s, Date.now());
-        return inStep.run(true, () => fn(s));
-      },
-      (result) => !opts.saveIf || opts.saveIf(result),
-      performance.now() + timeoutMs,
-      timeoutMs,
-    );
-  };
+  const timeoutMs = opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS");
+  const deadline = performance.now() + timeoutMs;
+  const run = () => commitLoop(
+    (s) => {
+      // Before fn: fn sees no settled record older than the retention period.
+      pruneFinished(s, Date.now());
+      return inStep.run(true, () => fn(s));
+    },
+    (result) => !opts.saveIf || opts.saveIf(result),
+    deadline,
+    timeoutMs,
+  );
   const next = queue.then(run);
   queue = next.catch(() => undefined); // don't poison the queue
   return next as Promise<T>;

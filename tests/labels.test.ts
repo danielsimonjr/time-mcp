@@ -31,7 +31,7 @@ const call = async (tool: string, args: Record<string, unknown>) => JSON.parse(a
 describe("S2: labels cannot forge notification lines", () => {
   it("start tools store a label without control characters", async () => {
     const t = await call("timer_start", { duration: "5m", label: FORGED });
-    const w = await call("stopwatch_start", { label: "a b\rc" });
+    const w = await call("stopwatch_start", { label: "a\u{2028}b\rc" });
     const a = await call("alarm_set", { when: "in 1h", label: "line1\nline2" });
     for (const r of [t, w, a]) {
       expect(r.status).toBe("ok");
@@ -91,7 +91,7 @@ describe("D15: the validator agrees with the published schema", () => {
 // The state file is written by hand (another program or a person can write it), so no start tool
 // has cleaned the label before the read.
 describe("D2: every read tool cleans what it prints", () => {
-  const HOSTILE = "a\u{E0041}b‮c­d︀e\nf"; // tag character, right-to-left override, soft hyphen, variation selector, newline
+  const HOSTILE = "a\u{E0041}b\u{202E}c\u{AD}d\u{FE00}e\nf"; // tag character, right-to-left override, soft hyphen, variation selector, newline
   const CLEANED = "a b c d e f";
   // Code points that no tool result may hold, in any field.
   const unsafe = (text: string) =>
@@ -144,7 +144,7 @@ describe("D2: every read tool cleans what it prints", () => {
   });
 
   it("an id from the caller is cleaned in the not-found message of all six tools that take one", async () => {
-    const id = "x\u{E0041}‮y\n";
+    const id = "x\u{E0041}\u{202E}y\n";
     for (const [tool, key, what] of [
       ["timer_check", "timer_id", "Timer"], ["timer_cancel", "timer_id", "Timer"],
       ["stopwatch_check", "stopwatch_id", "Stopwatch"], ["stopwatch_stop", "stopwatch_id", "Stopwatch"],
@@ -161,8 +161,8 @@ describe("D2: every read tool cleans what it prints", () => {
     const tag = "\u{E0041}";
     const results = [
       await HANDLERS.timer_start({ duration: `5${tag}x` }),
-      await HANDLERS.alarm_set({ when: "garb‮age" }),
-      await HANDLERS.alarm_set({ when: "yesterday " }), // in the past: the message names the text
+      await HANDLERS.alarm_set({ when: "garb\u{202E}age" }),
+      await HANDLERS.alarm_set({ when: "yesterday\u{2028}" }), // in the past: the message names the text
       await HANDLERS.alarm_set({ when: "in 1 hour", timezone: `Nope${tag}` }),
       await HANDLERS.get_current_time({ timezone: `Nope${tag}` }),
       await HANDLERS.convert_time({ source_timezone: `Nope${tag}`, time: "10:00", target_timezone: "UTC" }),
@@ -171,7 +171,7 @@ describe("D2: every read tool cleans what it prints", () => {
     for (const text of results) {
       expect(JSON.parse(text).status).toBe("error");
       expect({ text, found: unsafe(text) }).toEqual({ text, found: [] });
-      expect(text).not.toContain(" ");
+      expect(text).not.toContain("\u{2028}");
     }
     expect(JSON.parse(results[2]).error).toContain("Alarm time 'yesterday ' is in the past");
     expect(JSON.parse(results[3]).error).toBe("Unknown IANA timezone: 'Nope '");
@@ -179,7 +179,7 @@ describe("D2: every read tool cleans what it prints", () => {
 
   it("a timestamp with an invisible character makes the record malformed, so no tool prints it", async () => {
     writeFileSync(join(tmp, "state.json"), JSON.stringify({
-      timers: { bad00001: { label: "x", started_at: iso(-1000), expires_at: iso(60_000), cancelled_at: `${iso(-500)}‮` } },
+      timers: { bad00001: { label: "x", started_at: iso(-1000), expires_at: iso(60_000), cancelled_at: `${iso(-500)}\u{202E}` } },
       stopwatches: {}, alarms: {},
     }));
     expect((await call("timer_list", {})).count).toBe(0);

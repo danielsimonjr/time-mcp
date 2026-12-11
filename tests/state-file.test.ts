@@ -210,6 +210,85 @@ describe("D4: a state of a newer format is refused wherever it comes from", () =
   });
 });
 
+describe("D4b: the format check runs first, on anything that parses as a JSON object", () => {
+  const MESSAGE = /has format .+, newer than this version reads \(1\); update time-mcp\. Nothing was changed$/;
+  const HOOK = resolve(import.meta.dir, "..", "src", "notify-hook.ts");
+  const hook = () => spawnSync(process.execPath, [HOOK], { env: { ...process.env, TIME_MCP_STATE_DIR: tmp }, input: "{}", encoding: "utf8", timeout: 20_000 });
+  const due = { label: "x", started_at: "2020-01-01T00:00:00.000Z", expires_at: "2020-01-01T00:05:00.000Z", cancelled_at: null };
+  const mark = (n: number, pid: unknown = 1) => ({ n, id: String(n).repeat(24).slice(0, 24), parent: "", pid });
+  const revision = (n: number, extra: object = {}, markPid: unknown = 1) => JSON.stringify({ timers: { tea00001: due }, stopwatches: {}, alarms: {}, ...extra, revision: mark(n, markPid) });
+  const refused = async () => {
+    const before = snapshot(tmp);
+    await expect(HANDLERS.timer_list({})).rejects.toThrow(MESSAGE);
+    await expect(HANDLERS.timer_start({ duration: "5m" })).rejects.toThrow(MESSAGE);
+    const h = hook();
+    expect({ status: h.status, stdout: h.stdout }).toEqual({ status: 0, stdout: "" });
+    expect(snapshot(tmp)).toBe(before); // nothing renamed aside, nothing written
+  };
+
+  it("a newer revision whose mark this version cannot read is not damage: it is refused, not renamed aside", async () => {
+    writeFileSync(join(tmp, "state.r1.json"), revision(1));
+    writeFileSync(join(tmp, "state.r2.json"), revision(2, { format: 2 }, "123")); // the pid of the mark is a string
+    await refused();
+    expect(readdirSync(tmp).filter((n) => n.includes("damaged"))).toEqual([]);
+  });
+
+  for (const [name, text] of [["a string", '"2"'], ["true", "true"], ["null", "null"], ["an array", "[2]"], ["an object", "{}"], ["1e999 (Infinity)", "1e999"], ["a float above 1", "1.5"]] as const) {
+    it(`format as ${name} in a revision is refused with the same message`, async () => {
+      writeFileSync(join(tmp, "state.r1.json"), revision(1).replace("{", `{"format":${text},`));
+      await refused();
+    });
+    it(`format as ${name} in a state.json of another program is refused with the same message`, async () => {
+      writeFileSync(stateFile(), JSON.stringify({ timers: { tea00001: due }, stopwatches: {}, alarms: {} }).replace("{", `{"format":${text},`));
+      await refused();
+    });
+  }
+
+  for (const text of ["1", "1.0", "0", "0.5", "-3"]) {
+    it(`format ${text} (not above 1) and a missing format are read`, async () => {
+      writeFileSync(join(tmp, "state.r1.json"), revision(1).replace("{", `{"format":${text},`));
+      expect(JSON.parse(await HANDLERS.timer_list({})).count).toBe(1);
+    });
+  }
+  it("a missing format is read", async () => {
+    writeFileSync(join(tmp, "state.r1.json"), revision(1));
+    expect(JSON.parse(await HANDLERS.timer_list({})).count).toBe(1);
+  });
+
+  it("the message does not repeat a hostile format value unclean", async () => {
+    writeFileSync(join(tmp, "state.r1.json"), revision(1).replace("{", '{"format":"a\\u202Eb\\ud83d\\ude00\\udb40\\udc41",'));
+    await expect(HANDLERS.timer_list({})).rejects.toThrow(/has format "a b😀 "/);
+  });
+});
+
+describe("D5b: a foreign state.json merged into a head record keeps keys named like Object.prototype members", () => {
+  it("constructor, __proto__ and toString survive as own keys, and nothing is polluted", async () => {
+    const id = JSON.parse(await HANDLERS.timer_start({ duration: "5m" })).timer_id as string;
+    const rec = JSON.parse(readFileSync(stateFile(), "utf8")).timers[id];
+    const text = `${JSON.stringify(rec).slice(0, -1)},"custom":"kept","__proto__":{"polluted":1},"constructor":"c","toString":"t"}`;
+    writeFileSync(stateFile(), `{"timers":{"${id}":${text}},"stopwatches":{},"alarms":{}}`); // no revision mark: another program wrote it
+    await HANDLERS.stopwatch_start({}); // a change merges the foreign copy into the head
+    const merged = JSON.parse(readFileSync(stateFile(), "utf8")).timers[id];
+    expect(merged.custom).toBe("kept");
+    expect(merged.constructor).toBe("c");
+    expect(merged.toString).toBe("t");
+    expect(Object.hasOwn(merged, "__proto__")).toBe(true);
+    expect(merged.__proto__).toEqual({ polluted: 1 });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});
+
+describe("D3b: an engine message that quotes the file is cleaned on stderr", () => {
+  it("a state.json that does not parse: the read line and the moved-aside line hold no unsafe code point", async () => {
+    writeFileSync(stateFile(), '{"x": \u{202E}foo\u{E0041}}');
+    await HANDLERS.timer_list({}); // read line: showing an empty state
+    await HANDLERS.timer_start({ duration: "5m" }); // change: moved aside
+    const lines = (process.stderr.write as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0])).filter((l) => l.includes("failed to parse"));
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(/[\u{202E}\u{E0000}-\u{E007F}]/u.test(line)).toBe(false);
+  });
+});
+
 describe("D11: timestamps are validated on load", () => {
   it("a record with a non-ISO timestamp is not shown and is kept in the file", async () => {
     const garbage = { ...goodTimer, expires_at: "garbage" };
