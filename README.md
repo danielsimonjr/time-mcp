@@ -66,10 +66,22 @@ parsing.
   temporary file. UTF-8 throughout — emoji and accented labels round-trip cleanly.
 - **Cross-process lock.** Every change (server tools and the notification hook)
   holds the lock file `state.json.lock` for its load, change and save step. A
-  lock whose process no longer exists, or that is older than
-  `TIME_MCP_LOCK_STALE_MS` (default 30000), is taken over. A caller waits at most
-  `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000) and then fails with an error that
-  names the holder pid.
+  lock is stale when its process no longer exists, or when its time differs from
+  the clock by more than `TIME_MCP_LOCK_STALE_MS` (default 30000, range 1000 to
+  3600000) in either direction. A waiter removes a stale lock only while it holds
+  the guard file `state.json.lock.guard`, and judges the lock again first. A
+  caller waits at most `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000, range 1 to
+  60000) and then fails with an error that names the holder pid. A blank,
+  non-numeric, zero or negative value gives the default.
+  **Guarantee:** while every holder finishes inside the lease, only one process
+  at a time changes the state file. A holder that pauses longer than the lease
+  can lose the lock; it sees the loss just before its save and saves nothing.
+- **Bounded state file.** Each change removes records that finished more than
+  `TIME_MCP_RETENTION_DAYS` (default 30) ago: a timer or alarm when it was
+  cancelled, or else at its expiry or fire time; a stopwatch when it was
+  stopped. A start tool refuses a new record when the file holds
+  `TIME_MCP_MAX_RECORDS` (default 10000) valid records. Malformed records are
+  never removed and never counted. Unknown top-level keys are kept.
 - **No silent data loss.** Only a missing state file means an empty state; any
   other read error fails the tool call and writes nothing. A record that fails
   validation (for example a timestamp that is not ISO 8601) is not shown, is
@@ -78,7 +90,8 @@ parsing.
   `state.json.corrupted.<timestamp>`. Read-only tools never write or rename.
 - **Ids and labels.** Record ids must match `[A-Za-z0-9_-]{1,64}` and are read
   with an own-key test from maps that have no prototype. Labels are at most 200
-  characters; control characters, line separators and bidi controls become a space.
+  characters (code points); control characters, line separators, bidi controls
+  and invisible characters become a space (the zero-width joiner stays).
 - **Time zones.** Every tool accepts IANA names only (not `UTC+5`). A missing or
   blank `timezone` means the tool's default zone. An invalid one gives
   `Unknown IANA timezone: '<name>'`.
@@ -91,8 +104,10 @@ parsing.
   refused with a message that names the gap; a time that occurs twice at a DST
   fall-back takes the earlier offset (the first occurrence).
 - **Process time zone does not matter.** Natural-language alarm times are read
-  against the current instant and the offset of the alarm's zone. Durations are
-  at most 36500 days.
+  against the current instant and the offset of the alarm's zone. A duration
+  after `in` (`in 2h`, `in 2 hours`, `in 1 hour 30 minutes`) is added to the
+  current instant; a day is 86400 seconds. Durations are at most 36500 days.
+  A date without a time (`2026-03-10`) means 12:00 in the alarm's zone.
 
 ## Companion skill
 
@@ -192,6 +207,11 @@ repeat. Output looks like:
 🔔 Timer 'deploy check' (wxZ0Sg3B) expired 4m ago
 🔔 Alarm 'meeting prep' (a8Kp2Lw9) fired 12s ago
 ```
+
+The hook shows at most `TIME_MCP_HOOK_MAX_LINES` records per prompt (default
+20, range 1 to 1000) and one line that counts the others; those show on the
+next prompt. With nothing due, the hook takes no lock and writes nothing. With
+something due, it waits for the lock at most `TIME_MCP_LOCK_TIMEOUT_MS`.
 
 The hook fails silently — any unexpected error returns exit code 0 with no
 output, so a malformed state file or missing build never blocks your prompt.
