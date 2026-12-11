@@ -1,5 +1,6 @@
 import * as chrono from "chrono-node";
 import { DateTime } from "luxon";
+import { printable } from "./text.js";
 import { resolveZone, wallClock } from "./time.js";
 
 const DURATION_RE = /^\s*(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?\s*$/;
@@ -31,14 +32,14 @@ export function parseDuration(s: string): number {
     const m = DURATION_RE.exec(s);
     if (!m || !(m[1] || m[2] || m[3] || m[4])) {
       throw new Error(
-        `Malformed duration '${s}'; expected forms like '5m', '1h30m', '90s', '2d'`
+        `Malformed duration '${printable(s)}'; expected forms like '5m', '1h30m', '90s', '2d'`
       );
     }
     const [, d, h, mi, sec] = m;
     total = (+(d ?? 0)) * 86400 + (+(h ?? 0)) * 3600 + (+(mi ?? 0)) * 60 + (+(sec ?? 0));
   }
   if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
-    throw new DurationRangeError(`Duration '${s.trim()}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
+    throw new DurationRangeError(`Duration '${printable(s.trim())}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
   }
   return total;
 }
@@ -87,7 +88,7 @@ function parseWordDuration(s: string): number | null {
   if (parts === 0 || WORD_PART_RE.lastIndex < text.length) return null;
   total = Math.round(total);
   if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
-    throw new DurationRangeError(`Duration '${text}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
+    throw new DurationRangeError(`Duration '${printable(text)}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
   }
   return total;
 }
@@ -101,7 +102,7 @@ function strictParse(s: string, zone: string, now: DateTime): DateTime | null {
     const local = wallClock(offset ? "UTC" : zone, fields);
     if (!offset) return local;
     const dt = DateTime.fromISO(s.trim().replace(" ", "T").replace(/z$/, "Z"), { setZone: true });
-    if (!dt.isValid) throw new Error(`Invalid date or time: '${s.trim()}'`);
+    if (!dt.isValid) throw new Error(`Invalid date or time: '${printable(s.trim())}'`);
     return dt;
   }
   const rel = RELATIVE_IN_RE.exec(s) ?? RELATIVE_FROM_NOW_RE.exec(s);
@@ -145,7 +146,7 @@ export function parseAlarmTime(s: string, tzName?: string | null, now: DateTime 
     // Text that chrono did not read ("tomorrow 9": the 9) would be dropped without a word and
     // give a wrong time: refuse it. Only filler words ("at", "on", "by") may stay unread.
     const unread = `${s.slice(0, result.index)} ${s.slice(result.index + result.text.length)}`.replace(FILLER_RE, " ").replace(/[\s,.;:!]+/g, " ").trim();
-    if (unread) throw new Error(`Could not parse alarm time: '${s}' (text not understood: '${unread}')`);
+    if (unread) throw new Error(`Could not parse alarm time: '${printable(s)}' (text not understood: '${printable(unread)}')`);
     const start = result.start;
     // An explicit zone in the text, or a relative phrase ("in 2 hours"): chrono's instant is exact.
     if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
@@ -181,5 +182,5 @@ export function parseAlarmTime(s: string, tzName?: string | null, now: DateTime 
     }
     return at;
   }
-  throw new Error(`Could not parse alarm time: '${s}'`);
+  throw new Error(`Could not parse alarm time: '${printable(s)}'`);
 }

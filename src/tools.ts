@@ -1,12 +1,16 @@
 import type { Tool } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { DateTime } from "luxon";
-import { loadState, withState, makeId, getRecord, addRecord, RecordLimitError, type TimerRecord, type StopwatchRecord, type AlarmRecord } from "./state.js";
+import { viewState, withState, makeId, getRecord, addRecord, RecordLimitError, type TimerRecord, type StopwatchRecord, type AlarmRecord } from "./state.js";
 import { parseDuration, parseAlarmTime } from "./parsers.js";
 import { getCurrentTime, convertTime } from "./time.js";
-import { acceptLabel } from "./text.js";
+import { acceptLabel, printable, printableLabel } from "./text.js";
 
 const errorResult = (err: unknown): string => JSON.stringify({ status: "error", error: (err as Error).message });
+
+/** The error of a tool that was given an id that no record has. The id is caller text: it is cleaned. */
+const notFound = (what: "Timer" | "Stopwatch" | "Alarm", id: string): string =>
+  JSON.stringify({ status: "error", error: `${what} '${printable(id)}' not found` });
 
 export type ToolHandler = (raw: unknown) => Promise<string>;
 
@@ -186,6 +190,12 @@ export const TOOLS: Tool[] = [
 
 // ---------------------------------------------------------------------------
 // Helpers and Zod schemas
+//
+// A view names each field it prints, so a key that the schema does not know (kept in the
+// state file for a newer version) never reaches a result. The label and the id come from the
+// state file: they are cleaned here, the one place all nine tools that print a record share.
+// The timestamps need no cleaning: a record whose timestamp is not an ISO 8601 text is
+// malformed, and no tool shows it.
 // ---------------------------------------------------------------------------
 
 function nowIso(): string {
@@ -205,7 +215,7 @@ function timerView(id: string, r: TimerRecord, now: DateTime): {
   else status = "running";
   const remainingSeconds = Math.floor(expires.diff(now, "seconds").seconds);
   return {
-    timer_id: id, label: r.label, started_at: r.started_at, expires_at: r.expires_at,
+    timer_id: printable(id), label: printableLabel(r.label), started_at: r.started_at, expires_at: r.expires_at,
     cancelled_at: r.cancelled_at, status, remaining_seconds: remainingSeconds,
   };
 }
@@ -220,7 +230,7 @@ function stopwatchView(id: string, r: StopwatchRecord, now: DateTime): {
   const started = DateTime.fromISO(r.started_at);
   const end = r.stopped_at ? DateTime.fromISO(r.stopped_at) : now;
   return {
-    stopwatch_id: id, label: r.label, started_at: r.started_at, stopped_at: r.stopped_at,
+    stopwatch_id: printable(id), label: printableLabel(r.label), started_at: r.started_at, stopped_at: r.stopped_at,
     status: r.stopped_at ? "stopped" : "running",
     elapsed_seconds: Math.floor(end.diff(started, "seconds").seconds),
   };
@@ -239,7 +249,7 @@ function alarmView(id: string, r: AlarmRecord, now: DateTime): {
   else if (now >= fires) status = "fired";
   else status = "pending";
   return {
-    alarm_id: id, label: r.label, fires_at: r.fires_at, cancelled_at: r.cancelled_at,
+    alarm_id: printable(id), label: printableLabel(r.label), fires_at: r.fires_at, cancelled_at: r.cancelled_at,
     status, seconds_until_fire: Math.floor(fires.diff(now, "seconds").seconds),
   };
 }
@@ -289,13 +299,13 @@ export const HANDLERS: Record<string, ToolHandler> = {
   },
   async timer_check(raw) {
     const { timer_id } = TimerIdArgs.parse(raw);
-    const s = await loadState();
+    const s = await viewState();
     const r = getRecord(s.timers, timer_id);
-    if (!r) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
+    if (!r) return notFound("Timer", timer_id);
     return JSON.stringify({ status: "ok", timer: timerView(timer_id, r, DateTime.utc()) });
   },
   async timer_list() {
-    const s = await loadState();
+    const s = await viewState();
     const now = DateTime.utc();
     const timers = Object.entries(s.timers).map(([id, r]) => timerView(id, r, now));
     return JSON.stringify({ status: "ok", count: timers.length, timers });
@@ -318,7 +328,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
       found = true;
       view = timerView(timer_id, r, now);
     }, { saveIf: () => changed }); // an unknown id or a repeated cancel writes no revision
-    if (!found) return JSON.stringify({ status: "error", error: `Timer '${timer_id}' not found` });
+    if (!found) return notFound("Timer", timer_id);
     return JSON.stringify({ status: "ok", timer: view });
   },
   async stopwatch_start(raw) {
@@ -339,9 +349,9 @@ export const HANDLERS: Record<string, ToolHandler> = {
   },
   async stopwatch_check(raw) {
     const { stopwatch_id } = StopwatchIdArgs.parse(raw);
-    const s = await loadState();
+    const s = await viewState();
     const r = getRecord(s.stopwatches, stopwatch_id);
-    if (!r) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
+    if (!r) return notFound("Stopwatch", stopwatch_id);
     return JSON.stringify({ status: "ok", stopwatch: stopwatchView(stopwatch_id, r, DateTime.utc()) });
   },
   // Idempotent stop: the first stopped_at wins.
@@ -363,11 +373,11 @@ export const HANDLERS: Record<string, ToolHandler> = {
       found = true;
       view = stopwatchView(stopwatch_id, r, now);
     }, { saveIf: () => changed }); // an unknown id or a repeated stop writes no revision
-    if (!found) return JSON.stringify({ status: "error", error: `Stopwatch '${stopwatch_id}' not found` });
+    if (!found) return notFound("Stopwatch", stopwatch_id);
     return JSON.stringify({ status: "ok", stopwatch: view });
   },
   async stopwatch_list() {
-    const s = await loadState();
+    const s = await viewState();
     const now = DateTime.utc();
     const stopwatches = Object.entries(s.stopwatches).map(([id, r]) => stopwatchView(id, r, now));
     return JSON.stringify({ status: "ok", count: stopwatches.length, stopwatches });
@@ -384,7 +394,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
     }
     const now = DateTime.utc();
     if (fires <= now) {
-      return JSON.stringify({ status: "error", error: `Alarm time '${when}' is in the past (${fires.toUTC().toISO()})` });
+      return JSON.stringify({ status: "error", error: `Alarm time '${printable(when)}' is in the past (${fires.toUTC().toISO()})` });
     }
     const firesAtRaw = fires.toUTC().toISO();
     if (!firesAtRaw) throw new Error("fires.toUTC().toISO() returned null — Luxon internal error");
@@ -402,13 +412,13 @@ export const HANDLERS: Record<string, ToolHandler> = {
   },
   async alarm_check(raw) {
     const { alarm_id } = AlarmIdArgs.parse(raw);
-    const s = await loadState();
+    const s = await viewState();
     const r = getRecord(s.alarms, alarm_id);
-    if (!r) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
+    if (!r) return notFound("Alarm", alarm_id);
     return JSON.stringify({ status: "ok", alarm: alarmView(alarm_id, r, DateTime.utc()) });
   },
   async alarm_list() {
-    const s = await loadState();
+    const s = await viewState();
     const now = DateTime.utc();
     const alarms = Object.entries(s.alarms).map(([id, r]) => alarmView(id, r, now));
     return JSON.stringify({ status: "ok", count: alarms.length, alarms });
@@ -431,7 +441,7 @@ export const HANDLERS: Record<string, ToolHandler> = {
       found = true;
       view = alarmView(alarm_id, r, now);
     }, { saveIf: () => changed }); // an unknown id or a repeated cancel writes no revision
-    if (!found) return JSON.stringify({ status: "error", error: `Alarm '${alarm_id}' not found` });
+    if (!found) return notFound("Alarm", alarm_id);
     return JSON.stringify({ status: "ok", alarm: view });
   },
 };

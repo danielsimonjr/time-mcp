@@ -1,4 +1,5 @@
 import { DateTime, IANAZone } from "luxon";
+import { printable } from "./text.js";
 
 const HHMM_RE = /^(\d{1,2}):(\d{2})$/;
 
@@ -9,7 +10,7 @@ const HHMM_RE = /^(\d{1,2}):(\d{2})$/;
  */
 export function resolveZone(name: string | null | undefined, fallback: () => string): string {
   if (name == null || name.trim() === "") return fallback();
-  if (!IANAZone.isValidZone(name)) throw new Error(`Unknown IANA timezone: '${name}'`);
+  if (!IANAZone.isValidZone(name)) throw new Error(`Unknown IANA timezone: '${printable(name)}'`);
   return name;
 }
 
@@ -76,20 +77,17 @@ export function convertTime(sourceTz: string, time: string, targetTz: string): s
   let target: string;
   try {
     // Both zones are required by the schema; a blank one is still refused here.
-    source = resolveZone(sourceTz, () => { throw new Error(`Unknown IANA timezone: '${sourceTz}'`); });
-    target = resolveZone(targetTz, () => { throw new Error(`Unknown IANA timezone: '${targetTz}'`); });
+    source = resolveZone(sourceTz, () => { throw new Error(`Unknown IANA timezone: '${printable(sourceTz)}'`); });
+    target = resolveZone(targetTz, () => { throw new Error(`Unknown IANA timezone: '${printable(targetTz)}'`); });
   } catch (err) {
     return errorJson(err);
   }
+  const malformed = () => JSON.stringify({ status: "error", error: `Malformed time '${printable(time)}'; expected 24-hour HH:MM (e.g., '14:30')` });
   const m = HHMM_RE.exec(time);
-  if (!m) {
-    return JSON.stringify({ status: "error", error: `Malformed time '${time}'; expected 24-hour HH:MM (e.g., '14:30')` });
-  }
+  if (!m) return malformed();
   const hour = +m[1];
   const minute = +m[2];
-  if (hour > 23 || minute > 59) {
-    return JSON.stringify({ status: "error", error: `Malformed time '${time}'; expected 24-hour HH:MM (e.g., '14:30')` });
-  }
+  if (hour > 23 || minute > 59) return malformed();
   const today = DateTime.now().setZone(source);
   let sourceDt: DateTime;
   try {

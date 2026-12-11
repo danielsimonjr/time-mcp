@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { markOf, mirrorPath, readHead, readText, setting, stateDir, type Doc } from "./store.js";
+import { markOf, mirrorPath, readHead, readText, refuseNewerFormat, setting, stateDir, type Doc } from "./store.js";
 
 const isObject = (v: unknown): v is Doc => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -44,6 +44,7 @@ export function mayBeDue(now: number): boolean {
   if (raw !== null && !(head && raw === head.text)) { // a copy that equals the revision adds nothing
     let mirror: unknown;
     try { mirror = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw); } catch { return true; }
+    refuseNewerFormat(dir, mirror); // throws: the hook prints nothing and exits 0
     // A copy with the mark repeats a revision; without the mark (or without revisions) it adds records.
     if (!head || !markOf(mirror)) docs.push(mirror);
   }

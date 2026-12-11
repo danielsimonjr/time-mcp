@@ -23,29 +23,13 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readSetting, type Range } from "./settings.js";
+import { setting } from "./settings.js";
+import { printable } from "./text.js";
 import { testSwitch } from "./test-switch.js";
 
-// Settings in milliseconds (the rule of readSetting applies):
-//   TIME_MCP_LOCK_TIMEOUT_MS  how long a change tries again when other writers win (default 5000, 1 to 60000)
-//   TIME_MCP_HOOK_TIMEOUT_MS  the same bound for the notify hook (default 1000, 1 to 60000)
-//   TIME_MCP_MAX_STATE_BYTES  the largest file the store reads, in bytes (default 33554432 = 32 MiB, 1024 to 1 GiB)
-const SETTINGS: Record<"TIME_MCP_LOCK_TIMEOUT_MS" | "TIME_MCP_HOOK_TIMEOUT_MS" | "TIME_MCP_MAX_STATE_BYTES", Range> = {
-  TIME_MCP_LOCK_TIMEOUT_MS: { def: 5000, min: 1, max: 60_000 },
-  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1000, min: 1, max: 60_000 },
-  TIME_MCP_MAX_STATE_BYTES: { def: 32 * 1024 * 1024, min: 1024, max: 1024 * 1024 * 1024, whole: true },
-};
-
-const warned = new Set<string>();
-
-export function setting(name: keyof typeof SETTINGS): number {
-  const { value, invalid } = readSetting(name, SETTINGS[name]);
-  if (invalid !== null && !warned.has(`${name}=${invalid}`)) {
-    warned.add(`${name}=${invalid}`); // once per process: the store reads this setting often
-    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number; using ${value}\n`);
-  }
-  return value;
-}
+// The numeric settings (TIME_MCP_LOCK_TIMEOUT_MS, TIME_MCP_HOOK_TIMEOUT_MS, TIME_MCP_MAX_STATE_BYTES)
+// are in settings.ts, with the one rule for all of them.
+export { setting };
 
 /** Revisions kept below the highest one. */
 const KEEP = 4;
@@ -199,10 +183,28 @@ function parseDoc(text: string): Doc | null {
   }
 }
 
-function headOf(text: string, n: number): Head | null {
-  const doc = parseDoc(text);
+function headOf(text: string, n: number, doc: Doc | null = parseDoc(text)): Head | null {
   const mark = markOf(doc);
   return doc && mark && mark.n === n ? { n, id: mark.id, doc, text } : null;
+}
+
+/** The revision format. A document with a `format` that this version does not know is refused, never overwritten. */
+export const FORMAT = 1;
+
+/**
+ * Refuse a document of a newer or unknown format, wherever it comes from (a revision, or a
+ * state.json of another program). The rule: no `format` means format 1; a number above FORMAT
+ * refuses (also Infinity); a `format` that is present and not a number (a string, a boolean, null,
+ * an array, an object) refuses too, because a version that writes such a value is not this one.
+ * Every reader runs this on anything that parses as a JSON object BEFORE any judgment of damage,
+ * so nothing is renamed, moved aside or written.
+ */
+export function refuseNewerFormat(dir: string, doc: unknown): void {
+  if (!isObject(doc) || !Object.hasOwn(doc, "format")) return;
+  const format = doc.format;
+  if (typeof format === "number" && format <= FORMAT) return;
+  const shown = typeof format === "number" ? String(format) : (JSON.stringify(format) ?? String(format));
+  throw new Error(`The state in ${dir} has format ${printable(shown)}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
 }
 
 /**
@@ -226,7 +228,9 @@ export function readHead(dir: string, repair = false): Head | null {
     for (let i = revs.length - 1; i >= 0; i--) {
       const text = readText(revPath(dir, revs[i]));
       if (text === null) { gone = true; break; }
-      head = headOf(text, revs[i]);
+      const doc = parseDoc(text);
+      refuseNewerFormat(dir, doc); // before any judgment of damage: a mark that this version cannot read is not damage
+      head = headOf(text, revs[i], doc);
       if (head) break;
       damaged.push(revs[i]);
     }
@@ -404,6 +408,7 @@ export function commit(dir: string, base: { n: number; id: string } | null, body
     if (m === null) return false;
     claimed = m;
     n = m;
+    if (performance.now() > deadline) return false; // no new phase after the deadline: the claim is removed below
     const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     try {
       guarded(dir, () => writeNew(copy, textFor(n), durable()));

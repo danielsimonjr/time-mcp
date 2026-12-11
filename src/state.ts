@@ -4,9 +4,10 @@ import { renameSync } from "node:fs";
 import { DateTime } from "luxon";
 import { z } from "zod";
 import { retentionSettings } from "./settings.js";
+import { printable } from "./text.js";
 import { testSwitch } from "./test-switch.js";
 export { retentionSettings };
-import { commit, markOf, mirrorPath, otherHasTurn, pausePoint, readHead, readText, releaseTurn, setting, stateDir, takeTurn } from "./store.js";
+import { commit, FORMAT, markOf, mirrorPath, otherHasTurn, pausePoint, readHead, readText, refuseNewerFormat, releaseTurn, setting, stateDir, takeTurn } from "./store.js";
 
 // ---------------------------------------------------------------------------
 // Zod schemas for record validation
@@ -74,15 +75,36 @@ function defaultState(): State {
 
 // Records that fail validation are not shown by any tool. They stay attached to
 // the loaded state and saveState writes them back unchanged, so no save loses them.
-// Unknown top-level keys (from a newer version) are kept the same way.
+// Unknown top-level keys (from a newer version) are kept the same way, and so are
+// the unknown keys of a valid record (see withUnknownKeys).
 interface Unparsed { records: Record<Kind, Record<string, unknown>>; extra: Record<string, unknown> }
 const unparsedOf = new WeakMap<State, Unparsed>();
 
-const SCHEMAS: Record<Kind, z.ZodType<unknown>> = {
+const SCHEMAS = {
   timers: TimerRecordSchema,
   stopwatches: StopwatchRecordSchema,
   alarms: AlarmRecordSchema,
+} as const;
+
+/** The keys that each record schema names. */
+const KNOWN_KEYS: Record<Kind, ReadonlySet<string>> = {
+  timers: new Set(Object.keys(TimerRecordSchema.shape)),
+  stopwatches: new Set(Object.keys(StopwatchRecordSchema.shape)),
+  alarms: new Set(Object.keys(AlarmRecordSchema.shape)),
 };
+
+/**
+ * The parsed record with the keys that its schema does not name (a field of a newer version).
+ * The schema drops them, and an older writer must not lose them. They are own keys, also for
+ * `__proto__` and `constructor`, and no tool result shows them: the views name their fields.
+ */
+function withUnknownKeys(parsed: object, raw: Record<string, unknown>, known: ReadonlySet<string>): object {
+  const out = { ...parsed };
+  for (const key of Object.keys(raw)) {
+    if (!known.has(key)) Object.defineProperty(out, key, { value: raw[key], enumerable: true, writable: true, configurable: true });
+  }
+  return out;
+}
 
 const validated = new Map<string, object>();
 const VALIDATED_MAX = 50_000;
@@ -100,15 +122,16 @@ function parseRecords(raw: unknown, kind: Kind, live: Record<string, unknown>, k
     }
     const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
     if (result?.success) {
+      const data = withUnknownKeys(result.data, val as Record<string, unknown>, KNOWN_KEYS[kind]);
       if (validated.size >= VALIDATED_MAX) validated.clear(); // a bound on memory
-      validated.set(key, result.data as object);
-      live[id] = { ...(result.data as object) };
+      validated.set(key, data);
+      live[id] = { ...data };
       continue;
     }
     kept[id] = val;
     const reason = result ? result.error.message : "invalid id";
     process.stderr.write(
-      `time-mcp: malformed ${kind} record ${JSON.stringify(id)} is kept unchanged in the state file and not shown (${reason})\n`,
+      `time-mcp: malformed ${kind} record ${JSON.stringify(printable(id))} is kept unchanged in the state file and not shown (${reason})\n`,
     );
   }
 }
@@ -152,8 +175,15 @@ export async function loadState(opts: { recoverCorrupt?: boolean } = {}): Promis
   return readCurrent(opts.recoverCorrupt ?? false).state;
 }
 
-/** The revision format. A revision with a higher `format` is refused, never overwritten. */
-const FORMAT = 1;
+/**
+ * The state as the next change would leave it, for the read tools: the same retention rule
+ * (pruneFinished) applies to the loaded copy, and nothing is written or removed on disk.
+ */
+export async function viewState(): Promise<State> {
+  const state = await loadState();
+  pruneFinished(state, Date.now());
+  return state;
+}
 
 interface Current { state: State; base: { n: number; id: string } | null; foreignText: string | null }
 
@@ -164,14 +194,11 @@ interface Current { state: State; base: { n: number; id: string } | null; foreig
  */
 function readCurrent(recoverCorrupt: boolean): Current {
   const dir = stateDir();
-  const head = readHead(dir, recoverCorrupt);
+  const head = readHead(dir, recoverCorrupt); // refuses a newer format before any damage is judged
   const raw = readText(stateFile());
   const foreign = raw !== null && !(head && (raw === head.text || markOf(parseLoose(raw)))); // a copy that equals the revision needs no parse
-  const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
-  const format = head?.doc.format;
-  if (typeof format === "number" && format > FORMAT) {
-    throw new Error(`The state in ${dir} has format ${format}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
-  }
+  const foreignDoc = foreign ? parseFile(raw, recoverCorrupt) : null; // refuses a newer format first
+  const foreignState = foreignDoc && fromDoc(foreignDoc);
   const state = head ? fromDoc(head.doc) : (foreignState ?? defaultState());
   if (head && foreignState) {
     process.stderr.write("time-mcp: state.json was written by another program; its records are merged in\n");
@@ -184,6 +211,7 @@ function parseLoose(raw: string): unknown {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+
 /**
  * Merge records of `from` into `into`. A record only gains values (a cancel,
  * stop or notification time is set once and never cleared), so a field that is
@@ -195,7 +223,11 @@ function mergeInto(into: State, from: State): void {
     for (const [id, rec] of Object.entries(from[kind] as Record<string, Record<string, unknown>>)) {
       const have = target[id];
       if (!have) { target[id] = rec; continue; }
-      for (const [k, v] of Object.entries(rec)) if (have[k] == null && v != null) have[k] = v;
+      // An own-key test and a defined property: a key named like an Object.prototype member ('constructor',
+      // '__proto__', 'toString') is a key of the record, not a member that it inherits.
+      for (const [k, v] of Object.entries(rec)) {
+        if (v != null && (!Object.hasOwn(have, k) || have[k] == null)) Object.defineProperty(have, k, { value: v, enumerable: true, writable: true, configurable: true });
+      }
     }
     const keptFrom = unparsedOf.get(from)?.records[kind];
     const keptInto = unparsedOf.get(into)?.records[kind];
@@ -203,34 +235,40 @@ function mergeInto(into: State, from: State): void {
   }
 }
 
-/** Parse the text of state.json. A corrupt file gives null (moved to a backup with recoverCorrupt). */
-function parseFile(raw: string, recoverCorrupt: boolean): State | null {
+/**
+ * Parse the text of state.json into its document. A corrupt file gives null (moved to a backup
+ * with recoverCorrupt). A document of a newer format is refused before the shape is judged.
+ */
+function parseFile(raw: string, recoverCorrupt: boolean): Record<string, unknown> | null {
   const path = stateFile();
   let parsed: unknown;
+  let why: string | null = null;
   try {
     // A byte order mark (written by some editors) is not part of the JSON text.
     parsed = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
-    // Valid JSON of the wrong shape is handled as a corrupt file: a save would lose it.
-    const shapeError = wrongShape(parsed);
-    if (shapeError) throw new Error(shapeError);
   } catch (err) {
-    const why = (err as Error).message;
-    if (!recoverCorrupt) {
-      process.stderr.write(`time-mcp: state.json failed to parse; showing an empty state (${why})\n`);
-      return null;
-    }
-    const backup = `${path}.corrupted.${new Date().toISOString().replace(/[:.]/g, "-")}`;
-    try {
-      renameSync(path, backup);
-    } catch (e) {
-      // Another process moved it aside first, or replaced it: either way this attempt reads no records from it.
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-      return null;
-    }
-    process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})\n`);
+    why = printable((err as Error).message); // the engine message can quote a piece of the file
+  }
+  if (why === null) {
+    refuseNewerFormat(stateDir(), parsed);
+    // Valid JSON of the wrong shape is handled as a corrupt file: a save would lose it.
+    why = wrongShape(parsed);
+  }
+  if (why === null) return parsed as Record<string, unknown>;
+  if (!recoverCorrupt) {
+    process.stderr.write(`time-mcp: state.json failed to parse; showing an empty state (${why})\n`);
     return null;
   }
-  return fromDoc(parsed as Record<string, unknown>);
+  const backup = `${path}.corrupted.${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  try {
+    renameSync(path, backup);
+  } catch (e) {
+    // Another process moved it aside first, or replaced it: either way this attempt reads no records from it.
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    return null;
+  }
+  process.stderr.write(`time-mcp: state.json failed to parse, moved to ${backup}; starting from empty state (${why})\n`);
+  return null;
 }
 
 /** A state from a parsed document of the right shape. The revision mark is not kept. */
@@ -330,19 +368,27 @@ export const roundsLost: number[] = [];
 const TURN_AFTER = Number(testSwitch("TIME_MCP_TEST_TURN_AFTER")) || 3;
 const TURN_LEASE_MS = Number(testSwitch("TIME_MCP_TEST_TURN_LEASE_MS")) || 250;
 
+/** A wait between two attempts is at most this share of the time that is left before the deadline. */
+const BACKOFF_SHARE = 8;
+
 /** Thrown when other writers won every attempt until the bound. Nothing was changed. */
 export class BusyError extends Error {}
 
 /**
  * Read the current state, let `step` change it, and commit the result as the
  * next revision. When another writer commits first, the state is read again and
- * `step` runs again on it, until `timeoutMs`. `step` must have no effect outside
- * the state it gets; only the result of the committed attempt is returned.
+ * `step` runs again on it, until `deadline` (a performance.now() time, computed
+ * once for the whole change; `timeoutMs` is only the number in the message).
+ * `step` must have no effect outside the state it gets; only the result of the
+ * committed attempt is returned.
  */
-async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: T) => boolean, timeoutMs: number): Promise<T> {
+async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: T) => boolean, deadline: number, timeoutMs: number): Promise<T> {
   const dir = stateDir();
-  const deadline = performance.now() + timeoutMs;
   let myTurn = false;
+  // A call that waited in the queue of this process until its deadline passed does not run at all.
+  if (performance.now() >= deadline) {
+    throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (the call waited for other changes of this process); nothing was changed, and the call is safe to repeat`);
+  }
   try {
     for (let attempt = 0; ; attempt++) {
       // Liveness only: wait while another writer that lost TURN_AFTER times in a row has the turn
@@ -362,8 +408,10 @@ async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: 
         throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (${attempt + 1} attempts: other processes changed it first, or the disk is slow); nothing was changed, and the call is safe to repeat`);
       }
       // Waits grow with consecutive losses (at most 100 ms); after TURN_AFTER losses the writer asks for the turn.
+      // A wait is also at most 1/BACKOFF_SHARE of the time that is left, so it never runs past the deadline
+      // and the last attempts of a short bound come close together.
       if (!myTurn && attempt + 1 >= TURN_AFTER) myTurn = takeTurn(dir);
-      await sleep(Math.random() * Math.min(100, 4 * 2 ** attempt));
+      await sleep(Math.min(Math.random() * Math.min(100, 4 * 2 ** attempt), Math.max(0, deadline - performance.now()) / BACKOFF_SHARE));
     }
   } finally {
     if (myTurn) releaseTurn(dir);
@@ -391,12 +439,17 @@ const inStep = new AsyncLocalStorage<boolean>();
  * Load, change and save the state as one step (see store.ts). An in-process
  * queue orders the calls of this process. `fn` can run more than once, each
  * time on a fresh copy of the newest state: it must change only that copy.
+ * The change has one deadline, `timeoutMs` after the call arrives (a time on the monotonic
+ * clock, computed once, so the wait in the queue counts); a change that gave up is not tried
+ * again, and its error says that nothing was changed.
  */
 export async function withState<T>(
   fn: (s: State) => Promise<T> | T,
-  opts: { saveIf?: (result: T) => boolean; timeoutMs?: number; retryBusy?: boolean } = {},
+  opts: { saveIf?: (result: T) => boolean; timeoutMs?: number } = {},
 ): Promise<T> {
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
+  const timeoutMs = opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS");
+  const deadline = performance.now() + timeoutMs;
   const run = () => commitLoop(
     (s) => {
       // Before fn: fn sees no settled record older than the retention period.
@@ -404,14 +457,10 @@ export async function withState<T>(
       return inStep.run(true, () => fn(s));
     },
     (result) => !opts.saveIf || opts.saveIf(result),
-    opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS"),
+    deadline,
+    timeoutMs,
   );
-  // One more bound before the error reaches the caller (a BusyError changed nothing); the hook
-  // opts out: its bound keeps a prompt fast, and its records stay due for the next prompt.
-  const next = queue.then(() => run().catch((err) => {
-    if (err instanceof BusyError && opts.retryBusy !== false) return run();
-    throw err;
-  }));
+  const next = queue.then(run);
   queue = next.catch(() => undefined); // don't poison the queue
   return next as Promise<T>;
 }
