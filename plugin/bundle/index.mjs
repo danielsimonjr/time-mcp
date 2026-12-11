@@ -40215,7 +40215,7 @@ function parseDoc(text) {
 function headOf(text, n2) {
   const doc = parseDoc(text);
   const mark = markOf(doc);
-  return doc && mark && mark.n === n2 ? { n: n2, id: mark.id, doc } : null;
+  return doc && mark && mark.n === n2 ? { n: n2, id: mark.id, doc, text } : null;
 }
 function readHead(dir, repair = false) {
   for (let pass = 0; ; pass++) {
@@ -40270,7 +40270,7 @@ function processAlive(pid) {
 }
 function removeQuietly(path) {
   try {
-    unlinkSync(path);
+    io.unlink(path);
   } catch {
   }
 }
@@ -40285,7 +40285,7 @@ function writeNew(path, text, flush = false) {
   }
 }
 var durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
-var io = { writeNew, rename: renameSync };
+var io = { writeNew, rename: renameSync, unlink: unlinkSync };
 var claimPath = (dir, n2) => join(dir, `state.r${n2}.claim`);
 var CLAIM_STALE_MS = 1e4;
 var CLAIM_PID_GRACE_MS = 2e3;
@@ -40475,10 +40475,10 @@ function collect(dir) {
       const mark = markOf(parseDoc(text));
       if (mark && existsSync(tmpPath(dir, mark.pid, mark.id)) && !stalled(dir, mark, r, top)) {
         if (processAlive(mark.pid)) break;
-        unlinkSync(tmpPath(dir, mark.pid, mark.id));
+        io.unlink(tmpPath(dir, mark.pid, mark.id));
       }
       pausePoint("removal");
-      unlinkSync(revPath(dir, r));
+      io.unlink(revPath(dir, r));
     }
     const names = readdirSync(dir);
     for (const c of numbersOf(names, CLAIM_RE)) if (c < lowest) removeQuietly(claimPath(dir, c));
@@ -40530,12 +40530,22 @@ var SCHEMAS = {
   stopwatches: StopwatchRecordSchema,
   alarms: AlarmRecordSchema
 };
+var validated = /* @__PURE__ */ new Map();
+var VALIDATED_MAX = 5e4;
 function parseRecords(raw, kind, live, kept) {
   if (!isPlainObject3(raw)) return;
   for (const [id, val] of Object.entries(raw)) {
+    const key = isValidId(id) ? `${kind}:${JSON.stringify(val)}` : "";
+    const known = key ? validated.get(key) : void 0;
+    if (known !== void 0) {
+      live[id] = { ...known };
+      continue;
+    }
     const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
     if (result?.success) {
-      live[id] = result.data;
+      if (validated.size >= VALIDATED_MAX) validated.clear();
+      validated.set(key, result.data);
+      live[id] = { ...result.data };
       continue;
     }
     kept[id] = val;
@@ -40572,7 +40582,7 @@ function readCurrent(recoverCorrupt) {
   const dir = stateDir();
   const head = readHead(dir, recoverCorrupt);
   const raw = readText(stateFile());
-  const foreign = raw !== null && !(head && markOf(parseLoose(raw)));
+  const foreign = raw !== null && !(head && (raw === head.text || markOf(parseLoose(raw))));
   const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
   const format = head?.doc.format;
   if (typeof format === "number" && format > FORMAT) {
@@ -40650,8 +40660,8 @@ function fromDoc(p) {
   return out;
 }
 var millisOf = (v) => typeof v === "string" ? [DateTime.fromISO(v).toMillis()] : [];
-function settledAt(kind, r) {
-  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at)];
+function settledAt(kind, r, now3) {
+  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at).filter((ms) => ms <= now3)];
   return stamps.length > 0 ? Math.max(...stamps) : null;
 }
 function newestWritten(state) {
@@ -40671,7 +40681,7 @@ function pruneFinished(state, now3) {
   for (const kind of KINDS) {
     const map2 = state[kind];
     for (const id of Object.keys(map2)) {
-      const at = settledAt(kind, map2[id]);
+      const at = settledAt(kind, map2[id], now3);
       if (at !== null && at < now3 - period) old.push([kind, id, at]);
     }
   }
@@ -40685,7 +40695,7 @@ function addRecord(state, kind, id, record2) {
   const { maxRecords, retentionDays } = retentionSettings();
   const count = KINDS.reduce((n2, k) => n2 + Object.keys(state[k]).length, 0);
   if (count >= maxRecords) {
-    const live = KINDS.reduce((n2, k) => n2 + Object.values(state[k]).filter((r) => settledAt(k, r) === null).length, 0);
+    const live = KINDS.reduce((n2, k) => n2 + Object.values(state[k]).filter((r) => settledAt(k, r, Date.now()) === null).length, 0);
     throw new RecordLimitError(
       `The state file holds ${count} records (${live} live, ${count - live} settled), the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}). Nothing was removed. Cancel or stop records you no longer need; a settled record is removed ${retentionDays} days after it settled`
     );
@@ -43846,7 +43856,16 @@ function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
     if (unread) throw new Error(`Could not parse alarm time: '${s2}' (text not understood: '${unread}')`);
     const start = result.start;
     if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
-    return wallClock(zone, {
+    if (start.isCertain("weekday") && !start.isCertain("day") && !/\b(?:next|last|past|previous|this)\b/i.test(result.text)) {
+      const today2 = now3.setZone(zone);
+      const weekday = start.get("weekday") || 7;
+      for (let days = (weekday - today2.weekday + 7) % 7; ; days += 7) {
+        const day = today2.plus({ days });
+        const at2 = wallClock(zone, { year: day.year, month: day.month, day: day.day, hour: start.get("hour") ?? 12, minute: start.get("minute") ?? 0, second: start.get("second") ?? 0 });
+        if (at2 > now3) return at2;
+      }
+    }
+    const at = wallClock(zone, {
       year: start.get("year") ?? now3.year,
       month: start.get("month") ?? now3.month,
       day: start.get("day") ?? now3.day,
@@ -43854,6 +43873,12 @@ function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
       minute: start.get("minute") ?? 0,
       second: start.get("second") ?? 0
     });
+    const namesDay = start.isCertain("weekday") || start.isCertain("day") && !/\btonight\b/i.test(result.text);
+    if (!namesDay && at <= now3) {
+      const d = at.plus({ days: 1 });
+      return wallClock(zone, { year: d.year, month: d.month, day: d.day, hour: at.hour, minute: at.minute, second: at.second });
+    }
+    return at;
   }
   throw new Error(`Could not parse alarm time: '${s2}'`);
 }

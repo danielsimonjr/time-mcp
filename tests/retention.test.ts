@@ -112,6 +112,21 @@ describe("a live record never ages out", () => {
     expect(Object.keys(onDisk().alarms)).toEqual(["seen0001"]);
   });
 
+  it("after a long idle, the first change keeps the old settled records and the next one removes them", async () => {
+    // Two passes are needed: one change cannot tell an idle of 100 days from a clock that jumped 100
+    // days ahead. The first change writes a time that the clock gives; the next one trusts it.
+    writeFileSync(file(), JSON.stringify({
+      timers: { old00001: { label: null, started_at: ago(110), expires_at: ago(109), cancelled_at: ago(100) } },
+      stopwatches: { old00002: { label: null, started_at: ago(110), stopped_at: ago(100) } },
+      alarms: {},
+    }));
+    await HANDLERS.stopwatch_start({});
+    expect(Object.keys(onDisk().timers)).toEqual(["old00001"]);
+    await HANDLERS.stopwatch_start({});
+    expect(Object.keys(onDisk().timers)).toEqual([]);
+    expect(Object.keys(onDisk().stopwatches)).toHaveLength(2); // the two new ones; old00002 is gone
+  });
+
   it("a clock a year ahead for one call removes no live record and no record settled a day ago", async () => {
     const { loadState, pruneFinished } = await import("../src/state.js");
     writeFileSync(file(), JSON.stringify({

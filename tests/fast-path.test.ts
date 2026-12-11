@@ -76,6 +76,16 @@ describe("fast path against the full path", () => {
   }
 });
 
+describe("fast path and a notification time after the current instant", () => {
+  it("a due record whose notification time is in the future is still due; an earlier one is not", () => {
+    const rec = (notified_at: string) => ({ label: null, fires_at: "2030-06-15T10:00:00.000Z", cancelled_at: null, notified_at });
+    writeFileSync(join(tmp, "state.json"), JSON.stringify({ timers: {}, stopwatches: {}, alarms: { a: rec("2031-06-15T10:00:00.000Z") } }));
+    expect(mayBeDue(NOW)).toBe(true);
+    writeFileSync(join(tmp, "state.json"), JSON.stringify({ timers: {}, stopwatches: {}, alarms: { a: rec("2030-06-15T11:00:00.000Z") } }));
+    expect(mayBeDue(NOW)).toBe(false);
+  });
+});
+
 describe("fast path on hostile content", () => {
   const cases: Array<[string, string]> = [
     ["not an object", "[1,2,3]"],

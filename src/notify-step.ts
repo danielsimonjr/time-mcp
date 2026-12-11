@@ -44,6 +44,15 @@ export function maxBytes(): number {
   return readSetting("TIME_MCP_HOOK_MAX_BYTES", MAX_BYTES).value;
 }
 
+/**
+ * True when the record was announced at or before `now`. A notification time after `now` came
+ * from a clock that was set ahead: that announcement does not count, and the record is
+ * announced again when it is due by the right clock.
+ */
+function announced(notifiedAt: string | null | undefined, now: DateTime): boolean {
+  return !!notifiedAt && DateTime.fromISO(notifiedAt) <= now;
+}
+
 /** The most records one prompt shows (TIME_MCP_HOOK_MAX_LINES; default 20, 1 to 1000). */
 const MAX_LINES: Range = { def: 20, min: 1, max: 1000, whole: true };
 
@@ -64,14 +73,14 @@ export function collectNotifications(state: State, now: DateTime): { lines: stri
 
   const due: Array<{ record: { notified_at?: string | null }; line: string }> = [];
   for (const [timerId, record] of Object.entries(state.timers)) {
-    if (record.cancelled_at || record.notified_at) continue;
+    if (record.cancelled_at || announced(record.notified_at, now)) continue;
     const expiresAt = DateTime.fromISO(record.expires_at);
     if (!expiresAt.isValid || now < expiresAt) continue; // loadState never gives an invalid one
     const ago = formatSeconds(Math.floor(now.diff(expiresAt, "seconds").seconds));
     due.push({ record, line: `\u{1F514} Timer${labelPart(record.label)} (${printable(timerId)}) expired ${ago} ago` });
   }
   for (const [alarmId, record] of Object.entries(state.alarms)) {
-    if (record.cancelled_at || record.notified_at) continue;
+    if (record.cancelled_at || announced(record.notified_at, now)) continue;
     const firesAt = DateTime.fromISO(record.fires_at);
     if (!firesAt.isValid || now < firesAt) continue;
     const ago = formatSeconds(Math.floor(now.diff(firesAt, "seconds").seconds));

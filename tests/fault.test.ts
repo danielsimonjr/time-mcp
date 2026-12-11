@@ -39,11 +39,13 @@ describe("a folder that refuses writes, and a full disk", () => {
       const calls: Array<[string, Record<string, unknown>]> = [
         ["timer_start", { duration: "5m" }], ["stopwatch_start", {}], ["alarm_set", { when: "in 2 hours" }], ["timer_cancel", { timer_id: id }],
       ];
+      const t0 = performance.now();
       for (const [name, args] of calls) {
         const r = await c.request("tools/call", { name, arguments: args });
         expect({ name, isError: r.result?.isError }).toEqual({ name, isError: true });
         expect(JSON.parse(textOf(r)).error).toMatch(new RegExp(`^Cannot write to the state folder .+ \\(${code}\\); nothing was changed$`));
       }
+      expect(performance.now() - t0).toBeLessThan(3000); // a refusal fails fast: no retry loop on a denied create
       const list = await c.request("tools/call", { name: "timer_list", arguments: {} });
       expect(JSON.parse(textOf(list)).count).toBe(1);
       expect(snapshot(dir)).toBe(before);

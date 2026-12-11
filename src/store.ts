@@ -85,7 +85,7 @@ const TMP_RE = /^state\.t(\d+)-([0-9a-f]{24})\.json$/;
 /** The mark that every revision carries under the key `revision`. */
 export interface Mark { n: number; id: string; parent: string; pid: number }
 export type Doc = Record<string, unknown>;
-export interface Head { n: number; id: string; doc: Doc }
+export interface Head { n: number; id: string; doc: Doc; text: string }
 
 /** The state folder. A blank TIME_MCP_STATE_DIR counts as absent. */
 export function stateDir(): string {
@@ -202,7 +202,7 @@ function parseDoc(text: string): Doc | null {
 function headOf(text: string, n: number): Head | null {
   const doc = parseDoc(text);
   const mark = markOf(doc);
-  return doc && mark && mark.n === n ? { n, id: mark.id, doc } : null;
+  return doc && mark && mark.n === n ? { n, id: mark.id, doc, text } : null;
 }
 
 /**
@@ -269,7 +269,7 @@ export function processAlive(pid: number): boolean {
   }
 }
 function removeQuietly(path: string): void {
-  try { unlinkSync(path); } catch { /* gone already, or busy: removal tries again later */ }
+  try { io.unlink(path); } catch { /* gone already, or busy: removal tries again later */ }
 }
 
 /** Write a new file that no other process can have open. */
@@ -288,7 +288,7 @@ function writeNew(path: string, text: string, flush = false): void {
 const durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
 
 /** The file operations whose Windows errors the store classifies; tests replace them to force errors. */
-export const io = { writeNew, rename: renameSync };
+export const io = { writeNew, rename: renameSync, unlink: unlinkSync };
 
 // One path on every file system: a writer creates `state.r<N>.claim` (exclusive create), writes
 // and flushes a complete copy, and renames it to the revision name. A rename replaces an
@@ -548,10 +548,10 @@ function collect(dir: string): void {
       // (that writer then reads "lost" and applies its change again, which every change allows).
       if (mark && existsSync(tmpPath(dir, mark.pid, mark.id)) && !stalled(dir, mark, r, top)) {
         if (processAlive(mark.pid)) break;
-        unlinkSync(tmpPath(dir, mark.pid, mark.id));
+        io.unlink(tmpPath(dir, mark.pid, mark.id));
       }
       pausePoint("removal");
-      unlinkSync(revPath(dir, r));
+      io.unlink(revPath(dir, r));
     }
     const names = readdirSync(dir);
     // Revisions go lowest first, so a claim below the lowest revision is a removed or skipped number.

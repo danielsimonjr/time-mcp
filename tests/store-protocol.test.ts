@@ -151,6 +151,25 @@ describe("Windows busy errors (a name under removal, a held file) mean: look aga
   }
 });
 
+describe("a busy removal of an old revision", () => {
+  it("never fails the change, and a later change removes the revision", async () => {
+    for (let i = 0; i < 7; i++) await withState((s) => { s.timers[`seed000${i}`] = timer; });
+    const real = io.unlink;
+    io.unlink = (p) => { if (/state\.r\d+\.json$/.test(String(p))) throw Object.assign(new Error("EBUSY: forced"), { code: "EBUSY" }); real(p); };
+    try {
+      await withState((s) => { s.timers.during01 = timer; }); // removal fails inside this change: the change still commits
+    } finally {
+      io.unlink = real;
+    }
+    expect((await ids()).includes("during01")).toBe(true);
+    const crowded = listRevs(tmp).length;
+    expect(crowded).toBeGreaterThan(5);
+    await withState((s) => { s.timers.after001 = timer; });
+    expect(listRevs(tmp).length).toBeLessThan(crowded); // the revisions that were busy are removed now
+    expect(listRevs(tmp).length).toBeLessThanOrEqual(6);
+  });
+});
+
 describe("first start and upgrade", () => {
   it("a revision of a newer format is refused with a clear message and stays unchanged", async () => {
     writeFileSync(join(tmp, "state.r1.json"), JSON.stringify({ format: 2, timers: {}, revision: { n: 1, id: "f".repeat(24), parent: "", pid: 1 } }));

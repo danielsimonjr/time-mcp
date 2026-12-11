@@ -8,11 +8,18 @@ const isObject = (v: unknown): v is Doc => !!v && typeof v === "object" && !Arra
 // The ECMAScript date time string format with a zone: every engine reads it the same way.
 const ZONED_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?(Z|[+-]\d{2}:\d{2})$/;
 
+/** True when a notification time is in the form the hook writes and is not after `now` (a later one came from a clock set ahead). */
+function announcedBy(notifiedAt: unknown, now: number): boolean {
+  if (!notifiedAt) return false;
+  const at = typeof notifiedAt === "string" && ZONED_ISO.test(notifiedAt) ? Date.parse(notifiedAt) : NaN;
+  return at <= now; // an unusual form is not "announced" here: the full step decides
+}
+
 /** True when a record of `map` is due: not cancelled or notified, and its time passed (however long ago). */
 function anyDue(map: unknown, field: string, now: number): boolean {
   if (!isObject(map)) return false;
   for (const rec of Object.values(map)) {
-    if (!isObject(rec) || rec.cancelled_at || rec.notified_at) continue;
+    if (!isObject(rec) || rec.cancelled_at || announcedBy(rec.notified_at, now)) continue;
     const v = rec[field];
     // Only the form that the tools write (a date, a time and an explicit zone) is read
     // here: Date.parse and luxon read a date alone or a time without a zone differently.
@@ -34,7 +41,7 @@ export function mayBeDue(now: number): boolean {
   const head = readHead(dir);
   if (head) docs.push(head.doc);
   const raw = readText(mirrorPath(dir));
-  if (raw !== null) {
+  if (raw !== null && !(head && raw === head.text)) { // a copy that equals the revision adds nothing
     let mirror: unknown;
     try { mirror = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw); } catch { return true; }
     // A copy with the mark repeats a revision; without the mark (or without revisions) it adds records.

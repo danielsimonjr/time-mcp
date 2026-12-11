@@ -151,7 +151,19 @@ export function parseAlarmTime(s: string, tzName?: string | null, now: DateTime 
     if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
     // A wall-clock reading: rebuild it in the IANA zone, so the offset on that
     // date applies (not today's offset) and the wall-clock rules hold.
-    return wallClock(zone, {
+    // A weekday without a modifier ("friday 14:00", "friday"): the next occurrence of that weekday
+    // and time, today when the time is still ahead. chrono's own forward step depends on the zone
+    // offset, so the day is chosen here.
+    if (start.isCertain("weekday") && !start.isCertain("day") && !/\b(?:next|last|past|previous|this)\b/i.test(result.text)) {
+      const today = now.setZone(zone);
+      const weekday = start.get("weekday") || 7; // chrono: 0 is Sunday; luxon: 7 is Sunday
+      for (let days = (weekday - today.weekday + 7) % 7; ; days += 7) {
+        const day = today.plus({ days });
+        const at = wallClock(zone, { year: day.year, month: day.month, day: day.day, hour: start.get("hour") ?? 12, minute: start.get("minute") ?? 0, second: start.get("second") ?? 0 });
+        if (at > now) return at;
+      }
+    }
+    const at = wallClock(zone, {
       year: start.get("year") ?? now.year,
       month: start.get("month") ?? now.month,
       day: start.get("day") ?? now.day,
@@ -159,6 +171,15 @@ export function parseAlarmTime(s: string, tzName?: string | null, now: DateTime 
       minute: start.get("minute") ?? 0,
       second: start.get("second") ?? 0,
     });
+    // One rule for every bare time of day (5pm, noon, midnight, tonight, this evening): a time
+    // that is not after the current instant means its next occurrence, on the next calendar day.
+    // A phrase that names a day (a weekday, a date, tomorrow) is not rolled.
+    const namesDay = start.isCertain("weekday") || (start.isCertain("day") && !/\btonight\b/i.test(result.text));
+    if (!namesDay && at <= now) {
+      const d = at.plus({ days: 1 });
+      return wallClock(zone, { year: d.year, month: d.month, day: d.day, hour: at.hour, minute: at.minute, second: at.second });
+    }
+    return at;
   }
   throw new Error(`Could not parse alarm time: '${s}'`);
 }

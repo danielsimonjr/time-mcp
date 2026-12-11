@@ -84,12 +84,25 @@ const SCHEMAS: Record<Kind, z.ZodType<unknown>> = {
   alarms: AlarmRecordSchema,
 };
 
+const validated = new Map<string, object>();
+const VALIDATED_MAX = 50_000;
+
 function parseRecords(raw: unknown, kind: Kind, live: Record<string, unknown>, kept: Record<string, unknown>): void {
   if (!isPlainObject(raw)) return;
   for (const [id, val] of Object.entries(raw)) {
+    // A record whose text passed validation before needs no second look: validation (a date parse
+    // for each timestamp) was most of the time of one change at 10000 records.
+    const key = isValidId(id) ? `${kind}:${JSON.stringify(val)}` : "";
+    const known = key ? validated.get(key) : undefined;
+    if (known !== undefined) {
+      live[id] = { ...known }; // a copy: a tool changes the record it gets
+      continue;
+    }
     const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
     if (result?.success) {
-      live[id] = result.data;
+      if (validated.size >= VALIDATED_MAX) validated.clear(); // a bound on memory
+      validated.set(key, result.data as object);
+      live[id] = { ...(result.data as object) };
       continue;
     }
     kept[id] = val;
@@ -153,7 +166,7 @@ function readCurrent(recoverCorrupt: boolean): Current {
   const dir = stateDir();
   const head = readHead(dir, recoverCorrupt);
   const raw = readText(stateFile());
-  const foreign = raw !== null && !(head && markOf(parseLoose(raw)));
+  const foreign = raw !== null && !(head && (raw === head.text || markOf(parseLoose(raw)))); // a copy that equals the revision needs no parse
   const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
   const format = head?.doc.format;
   if (typeof format === "number" && format > FORMAT) {
@@ -244,8 +257,8 @@ const millisOf = (v: unknown): number[] => (typeof v === "string" ? [DateTime.fr
  * hook (the later of the two). A running timer or stopwatch, a pending alarm and
  * a due record that nobody announced are live: they never age.
  */
-function settledAt(kind: Kind, r: Record<string, unknown>): number | null {
-  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at)];
+function settledAt(kind: Kind, r: Record<string, unknown>, now: number): number | null {
+  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at).filter((ms) => ms <= now)];
   return stamps.length > 0 ? Math.max(...stamps) : null;
 }
 
@@ -274,7 +287,7 @@ export function pruneFinished(state: State, now: number): void {
   for (const kind of KINDS) {
     const map = state[kind] as Record<string, Record<string, unknown>>;
     for (const id of Object.keys(map)) {
-      const at = settledAt(kind, map[id]);
+      const at = settledAt(kind, map[id], now);
       if (at !== null && at < now - period) old.push([kind, id, at]);
     }
   }
@@ -292,7 +305,7 @@ export function addRecord<K extends Kind>(state: State, kind: K, id: string, rec
   const count = KINDS.reduce((n, k) => n + Object.keys(state[k]).length, 0);
   if (count >= maxRecords) {
     // The cap removes nothing: only age removes records, and a live record never ages.
-    const live = KINDS.reduce((n, k) => n + Object.values(state[k] as Record<string, Record<string, unknown>>).filter((r) => settledAt(k, r) === null).length, 0);
+    const live = KINDS.reduce((n, k) => n + Object.values(state[k] as Record<string, Record<string, unknown>>).filter((r) => settledAt(k, r, Date.now()) === null).length, 0);
     throw new RecordLimitError(
       `The state file holds ${count} records (${live} live, ${count - live} settled), the most allowed (TIME_MCP_MAX_RECORDS=${maxRecords}). Nothing was removed. Cancel or stop records you no longer need; a settled record is removed ${retentionDays} days after it settled`,
     );

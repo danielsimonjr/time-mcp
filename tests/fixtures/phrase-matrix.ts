@@ -13,6 +13,9 @@ export const REFS: Array<{ name: string; local: (zone: string) => string }> = [
   { name: "spring-forward day", local: (z) => `${SPRING[z] ?? "2030-03-10"}T00:30:00` },
   { name: "fall-back day", local: (z) => `${FALL[z] ?? "2030-11-03"}T00:30:00` },
   { name: "leap day", local: () => "2028-02-29T12:00:30" },
+  { name: "leap day, exactly noon", local: () => "2028-02-29T12:00:00" },
+  { name: "Friday before 14:00", local: () => "2030-06-14T10:00:30" },
+  { name: "Friday after 14:00", local: () => "2030-06-14T15:00:30" },
   { name: "year end", local: () => "2030-12-31T23:30:00" },
 ];
 
@@ -45,7 +48,14 @@ const next = (ref: DateTime, h: number, mi: number): Expect => {
   return "at" in today ? today : "error" in today ? today : wall(ref, 1, h, mi);
 };
 const after = (seconds: number) => (ref: DateTime): Expect => (seconds > 0 ? { at: ref.toMillis() + seconds * 1000 } : { notFuture: true });
-const weekdayAfter = (ref: DateTime, wd: number) => ((wd - ref.weekday + 7) % 7) || 7;
+/** The first day from today on (up to 7 days) on which the weekday at that time is still ahead. */
+const weekdayNext = (ref: DateTime, wd: number, h: number, mi: number): Expect => {
+  for (let d = (wd - ref.weekday + 7) % 7; d <= 14; d += 7) {
+    const e = wall(ref, d, h, mi);
+    if (!("notFuture" in e)) return e;
+  }
+  return { notFuture: true };
+};
 const nextWeek = (ref: DateTime, wd: number) => ref.startOf("week").plus({ weeks: 1, days: wd - 1 }).diff(ref.startOf("day"), "days").days;
 const iso = (y: number, mo: number, d: number, h: number, mi: number) => (ref: DateTime): Expect => {
   const at = localInstant(ref.zoneName ?? "UTC", y, mo, d, h, mi);
@@ -82,10 +92,12 @@ export const PHRASES: Phrase[] = [
   { text: "5:30 PM", rule: "next occurrence", expect: (r) => next(r, 17, 30) },
   { text: "noon", rule: "next 12:00", expect: (r) => next(r, 12, 0) },
   { text: "midnight", rule: "next 00:00", expect: (r) => next(r, 0, 0) },
-  { text: "tonight", rule: "today at 22:00", expect: (r) => wall(r, 0, 22, 0) },
+  { text: "tonight", rule: "a bare time of day (22:00): the next occurrence", expect: (r) => next(r, 22, 0) },
   { text: "this evening", rule: "next 20:00", expect: (r) => next(r, 20, 0) },
   { text: "tomorrow", rule: "a day word alone: the same wall time on the next day", expect: (r) => ({ at: r.plus({ days: 1 }).toMillis() }) },
-  { text: "friday 14:00", rule: "the first such weekday after today, at that time", expect: (r) => wall(r, weekdayAfter(r, 5), 14, 0) },
+  { text: "friday 14:00", rule: "the next occurrence of that weekday and time: today when still ahead", expect: (r) => weekdayNext(r, 5, 14, 0) },
+  { text: "friday", rule: "weekday alone: 12:00, the next occurrence", expect: (r) => weekdayNext(r, 5, 12, 0) },
+  { text: "next friday", rule: "the weekday of the next Monday-to-Sunday week, at 12:00", expect: (r) => wall(r, nextWeek(r, 5), 12, 0) },
   { text: "next monday", rule: "the weekday of the next Monday-to-Sunday week, at 12:00", expect: (r) => wall(r, nextWeek(r, 1), 12, 0) },
   { text: "next friday at 3pm", rule: "next week's weekday at that time", expect: (r) => wall(r, nextWeek(r, 5), 15, 0) },
   { text: "half past 3", rule: "not supported: refused", expect: () => ({ error: UNPARSABLE }) },

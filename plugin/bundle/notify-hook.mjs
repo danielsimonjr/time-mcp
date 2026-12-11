@@ -172,7 +172,7 @@ function parseDoc(text) {
 function headOf(text, n2) {
   const doc = parseDoc(text);
   const mark = markOf(doc);
-  return doc && mark && mark.n === n2 ? { n: n2, id: mark.id, doc } : null;
+  return doc && mark && mark.n === n2 ? { n: n2, id: mark.id, doc, text } : null;
 }
 function readHead(dir, repair = false) {
   for (let pass = 0; ; pass++) {
@@ -227,7 +227,7 @@ function processAlive(pid) {
 }
 function removeQuietly(path) {
   try {
-    unlinkSync(path);
+    io.unlink(path);
   } catch {
   }
 }
@@ -424,10 +424,10 @@ function collect(dir) {
       const mark = markOf(parseDoc(text));
       if (mark && existsSync(tmpPath(dir, mark.pid, mark.id)) && !stalled(dir, mark, r, top)) {
         if (processAlive(mark.pid)) break;
-        unlinkSync(tmpPath(dir, mark.pid, mark.id));
+        io.unlink(tmpPath(dir, mark.pid, mark.id));
       }
       pausePoint("removal");
-      unlinkSync(revPath(dir, r));
+      io.unlink(revPath(dir, r));
     }
     const names = readdirSync(dir);
     for (const c of numbersOf(names, CLAIM_RE)) if (c < lowest) removeQuietly(claimPath(dir, c));
@@ -468,7 +468,7 @@ var init_store = __esm({
     };
     isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
     durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
-    io = { writeNew, rename: renameSync };
+    io = { writeNew, rename: renameSync, unlink: unlinkSync };
     claimPath = (dir, n2) => join(dir, `state.r${n2}.claim`);
     CLAIM_STALE_MS = 1e4;
     CLAIM_PID_GRACE_MS = 2e3;
@@ -26549,9 +26549,17 @@ function defaultState() {
 function parseRecords(raw, kind, live, kept) {
   if (!isPlainObject2(raw)) return;
   for (const [id, val] of Object.entries(raw)) {
+    const key = isValidId(id) ? `${kind}:${JSON.stringify(val)}` : "";
+    const known = key ? validated.get(key) : void 0;
+    if (known !== void 0) {
+      live[id] = { ...known };
+      continue;
+    }
     const result = isValidId(id) ? SCHEMAS[kind].safeParse(val) : null;
     if (result?.success) {
-      live[id] = result.data;
+      if (validated.size >= VALIDATED_MAX) validated.clear();
+      validated.set(key, result.data);
+      live[id] = { ...result.data };
       continue;
     }
     kept[id] = val;
@@ -26576,7 +26584,7 @@ function readCurrent(recoverCorrupt) {
   const dir = stateDir();
   const head = readHead(dir, recoverCorrupt);
   const raw = readText(stateFile());
-  const foreign = raw !== null && !(head && markOf(parseLoose(raw)));
+  const foreign = raw !== null && !(head && (raw === head.text || markOf(parseLoose(raw))));
   const foreignState = foreign ? parseFile(raw, recoverCorrupt) : null;
   const format = head?.doc.format;
   if (typeof format === "number" && format > FORMAT) {
@@ -26653,8 +26661,8 @@ function fromDoc(p) {
   unparsedOf.set(out, kept);
   return out;
 }
-function settledAt(kind, r) {
-  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at)];
+function settledAt(kind, r, now2) {
+  const stamps = kind === "stopwatches" ? millisOf(r.stopped_at) : [...millisOf(r.cancelled_at), ...millisOf(r.notified_at).filter((ms) => ms <= now2)];
   return stamps.length > 0 ? Math.max(...stamps) : null;
 }
 function newestWritten(state) {
@@ -26674,7 +26682,7 @@ function pruneFinished(state, now2) {
   for (const kind of KINDS) {
     const map2 = state[kind];
     for (const id of Object.keys(map2)) {
-      const at = settledAt(kind, map2[id]);
+      const at = settledAt(kind, map2[id], now2);
       if (at !== null && at < now2 - period) old.push([kind, id, at]);
     }
   }
@@ -26733,7 +26741,7 @@ async function withState(fn, opts = {}) {
   queue = next.catch(() => void 0);
   return next;
 }
-var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, sleep, isPlainObject2, FORMAT, millisOf, roundsLost, TURN_AFTER, TURN_LEASE_MS, BusyError, queue, inStep;
+var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, validated, VALIDATED_MAX, sleep, isPlainObject2, FORMAT, millisOf, roundsLost, TURN_AFTER, TURN_LEASE_MS, BusyError, queue, inStep;
 var init_state = __esm({
   "src/state.ts"() {
     "use strict";
@@ -26769,6 +26777,8 @@ var init_state = __esm({
       stopwatches: StopwatchRecordSchema,
       alarms: AlarmRecordSchema
     };
+    validated = /* @__PURE__ */ new Map();
+    VALIDATED_MAX = 5e4;
     sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
     FORMAT = 1;
@@ -26875,6 +26885,9 @@ function labelPart(label) {
 function maxBytes() {
   return readSetting("TIME_MCP_HOOK_MAX_BYTES", MAX_BYTES).value;
 }
+function announced(notifiedAt, now2) {
+  return !!notifiedAt && DateTime.fromISO(notifiedAt) <= now2;
+}
 function maxLines() {
   return readSetting("TIME_MCP_HOOK_MAX_LINES", MAX_LINES).value;
 }
@@ -26885,14 +26898,14 @@ function collectNotifications(state, now2) {
   let more = 0;
   const due = [];
   for (const [timerId, record2] of Object.entries(state.timers)) {
-    if (record2.cancelled_at || record2.notified_at) continue;
+    if (record2.cancelled_at || announced(record2.notified_at, now2)) continue;
     const expiresAt = DateTime.fromISO(record2.expires_at);
     if (!expiresAt.isValid || now2 < expiresAt) continue;
     const ago = formatSeconds(Math.floor(now2.diff(expiresAt, "seconds").seconds));
     due.push({ record: record2, line: `\u{1F514} Timer${labelPart(record2.label)} (${printable(timerId)}) expired ${ago} ago` });
   }
   for (const [alarmId, record2] of Object.entries(state.alarms)) {
-    if (record2.cancelled_at || record2.notified_at) continue;
+    if (record2.cancelled_at || announced(record2.notified_at, now2)) continue;
     const firesAt = DateTime.fromISO(record2.fires_at);
     if (!firesAt.isValid || now2 < firesAt) continue;
     const ago = formatSeconds(Math.floor(now2.diff(firesAt, "seconds").seconds));
@@ -26933,10 +26946,15 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 var isObject3 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 var ZONED_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?(Z|[+-]\d{2}:\d{2})$/;
+function announcedBy(notifiedAt, now2) {
+  if (!notifiedAt) return false;
+  const at = typeof notifiedAt === "string" && ZONED_ISO.test(notifiedAt) ? Date.parse(notifiedAt) : NaN;
+  return at <= now2;
+}
 function anyDue(map2, field, now2) {
   if (!isObject3(map2)) return false;
   for (const rec of Object.values(map2)) {
-    if (!isObject3(rec) || rec.cancelled_at || rec.notified_at) continue;
+    if (!isObject3(rec) || rec.cancelled_at || announcedBy(rec.notified_at, now2)) continue;
     const v = rec[field];
     const at = typeof v === "string" && ZONED_ISO.test(v) ? Date.parse(v) : NaN;
     if (Number.isNaN(at)) return true;
@@ -26950,7 +26968,7 @@ function mayBeDue(now2) {
   const head = readHead(dir);
   if (head) docs.push(head.doc);
   const raw = readText(mirrorPath(dir));
-  if (raw !== null) {
+  if (raw !== null && !(head && raw === head.text)) {
     let mirror;
     try {
       mirror = JSON.parse(raw.charCodeAt(0) === 65279 ? raw.slice(1) : raw);

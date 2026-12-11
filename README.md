@@ -146,7 +146,11 @@ parsing.
   time written into the state (a start, cancel, stop or announcement), so a
   clock that is set ahead for one call removes no live record and no record
   early. After a long pause, the first change leaves old records and the next
-  change removes them. Removal is silent; the list tools show settled records of
+  change removes them: one change cannot tell a pause of 100 days from a clock
+  that jumped 100 days ahead, so it trusts only the time that the first change
+  has written. A notification time after the current instant came from a clock
+  that was set ahead: it does not count as an announcement, and the hook
+  announces the record again when it is due by the right clock. Removal is silent; the list tools show settled records of
   that period only. A start tool refuses a new record when the file holds
   `TIME_MCP_MAX_RECORDS` (default 10000, range 1 to 1000000) valid records. The
   error names the live and the settled counts, and the cap removes nothing.
@@ -154,8 +158,13 @@ parsing.
   are kept.
 - **State file size.** Each revision is a complete copy, with 5 revisions and
   `state.json` in the folder. At the default cap of 10000 records, one revision
-  has about 1.7 MB, the folder about 10 MB, and one change takes about 200 ms
-  (measured on an idle Windows computer; 35 ms for a small file). The store
+  has about 1.7 MB, the folder about 10 MB, and one change takes about 70 ms
+  (measured on an idle Windows computer; 40 ms at 1000 records). Most of that
+  time is the read of the state: a record whose text passed validation before is
+  not validated again, so the first change of a new process takes about 130 ms
+  more. The rest is the flushed write of one revision (9 ms), the copy to
+  `state.json` (5 ms), the removal check of the oldest revision (10 ms) and the
+  serialize (2 ms). The store
   refuses to read a file above `TIME_MCP_MAX_STATE_BYTES` (default 33554432,
   range 1024 to 1073741824) before it reads one byte. The error names the file,
   its size and the limit; no tool writes, renames or replaces anything, and the
@@ -194,8 +203,8 @@ parsing.
   hour`, `in half an hour`, `in 1.5 hours`, `2 weeks from now`) is added to the
   current instant; a day is 86400 seconds. Durations are at most 36500 days.
   A date without a time (`2026-03-10`) means 12:00 in the alarm's zone.
-- **Time phrases** (the rules of the phrase matrix test: 47 phrases, 6 reference
-  instants, 6 zones, and 4 process zones). Each phrase gives one instant or one
+- **Time phrases** (the rules of the phrase matrix test: every phrase at each of
+  9 reference instants in each of 6 zones, and under 4 process zones). Each phrase gives one instant or one
   error. Case, extra spaces, plural and singular units do not matter.
   - A duration (`in 5 minutes`, `in 2 hours and 15 minutes`, `in 1h`, `in half
     an hour`) is the current instant plus the seconds. `in 0 minutes`, a
@@ -204,12 +213,17 @@ parsing.
   - `today at HH:MM` and `tomorrow at HH:MM` (also `9am`, `noon`) are a wall
     time on that calendar day in the alarm's zone. A wall time in a DST gap is
     refused; a wall time that occurs twice takes the first occurrence.
-  - A clock time alone (`5pm`, `17:00`, `5:30 PM`, `noon`, `midnight`) is its
-    next occurrence: today when it is still ahead, else tomorrow.
-  - `tonight` is today at 22:00 (refused when it has passed); `this evening` is the next 20:00. `tomorrow`
-    alone is the same wall time on the next day.
-  - `friday 14:00` is the first Friday after today. `next friday` is the
-    Friday of the next Monday-to-Sunday week; without a time it means 12:00.
+  - **One rule for every bare time of day** (`5pm`, `17:00`, `5:30 PM`, `noon`,
+    `midnight`, `tonight` = 22:00, `this evening` = 20:00): the next occurrence,
+    on today's date when that instant is after the current instant, else on the
+    next calendar day. A time equal to the current instant counts as passed.
+    A phrase that names a day (a weekday, a date, `tomorrow`) is not rolled.
+  - `tomorrow` alone is the same wall time on the next day.
+  - A weekday (`friday 14:00`, `friday`) is the next occurrence of that weekday
+    and time: today when the time is still ahead (on a Friday before 14:00,
+    today; after 14:00, in 7 days). `friday` alone means 12:00. `next friday`
+    is the Friday of the next Monday-to-Sunday week, also asked on a Friday
+    (in 7 days); without a time it means 12:00.
   - An ISO time without an offset is a wall time in the alarm's zone. With an
     offset or `Z` it is exact. A date alone is 12:00 in the alarm's zone.
   - Text that is not understood is refused with the text that was not
