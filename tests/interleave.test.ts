@@ -1,0 +1,90 @@
+// Deterministic interleavings. Writer A is a child process that stops at a
+// pause point (TIME_MCP_TEST_PAUSE). Writer B then completes a whole change.
+// A then resumes, or is killed by its pid.
+import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { loadState, withState } from "../src/state.js";
+
+const CHILD = resolve(import.meta.dir, "fixtures", "writer-child.ts");
+const LIMIT_MS = 20_000;
+let tmp: string;
+let signals: string;
+const savedDir = process.env.TIME_MCP_STATE_DIR;
+
+beforeEach(() => {
+  tmp = mkdtempSync(join(tmpdir(), "time-mcp-inter-"));
+  signals = mkdtempSync(join(tmpdir(), "time-mcp-signal-"));
+  process.env.TIME_MCP_STATE_DIR = tmp;
+});
+
+afterEach(() => {
+  if (savedDir === undefined) delete process.env.TIME_MCP_STATE_DIR;
+  else process.env.TIME_MCP_STATE_DIR = savedDir;
+  rmSync(tmp, { recursive: true, force: true });
+  rmSync(signals, { recursive: true, force: true });
+});
+
+const timer = { label: null, started_at: "2030-01-01T00:00:00.000Z", expires_at: "2030-01-01T00:05:00.000Z", cancelled_at: null };
+
+function startA(point: string): { child: ChildProcess; done: Promise<number | null>; flag: string } {
+  const flag = join(signals, point);
+  const child = spawn(process.execPath, [CHILD, "a", "1"], {
+    env: { ...process.env, TIME_MCP_STATE_DIR: tmp, TIME_MCP_TEST_PAUSE: `${point}:${flag}` },
+    stdio: "ignore",
+    timeout: LIMIT_MS,
+  });
+  const done = new Promise<number | null>((r) => child.on("close", (code) => r(code)));
+  return { child, done, flag };
+}
+
+async function waitFor(path: string): Promise<void> {
+  const until = Date.now() + LIMIT_MS;
+  while (!existsSync(path)) {
+    if (Date.now() > until) throw new Error(`no ${path}`);
+    await Bun.sleep(5);
+  }
+}
+
+const ids = async () => Object.keys((await loadState()).timers).sort();
+// Seeded state: a change from before both writers.
+const seed = () => withState((s) => { s.timers.seed0001 = timer; });
+
+const POINTS = ["read", "temp", "linked", "committed"] as const;
+
+describe("a paused writer never overwrites a change made during its pause", () => {
+  for (const point of POINTS) {
+    it(`A pauses after "${point}", B writes, A resumes: both changes stay`, async () => {
+      await seed();
+      const a = startA(point);
+      await waitFor(`${a.flag}.at`);
+      await withState((s) => { s.timers.b0000001 = timer; });
+      writeFileSync(`${a.flag}.go`, "");
+      expect(await a.done).toBe(0);
+      expect(await ids()).toEqual(["a-0", "b0000001", "seed0001"]);
+    }, LIMIT_MS * 2);
+  }
+});
+
+describe("a writer killed at any point blocks nobody and loses nothing committed", () => {
+  for (const point of POINTS) {
+    // After the link, A's revision is committed and must survive; before it, A changed nothing.
+    const committed = point === "linked" || point === "committed";
+    it(`A killed after "${point}": the next writer succeeds at once`, async () => {
+      await seed();
+      const a = startA(point);
+      await waitFor(`${a.flag}.at`);
+      a.child.kill("SIGKILL");
+      await a.done;
+      const t0 = Date.now();
+      await withState((s) => { s.timers.b0000001 = timer; });
+      expect(Date.now() - t0).toBeLessThan(1000);
+      expect(await ids()).toEqual(committed ? ["a-0", "b0000001", "seed0001"] : ["b0000001", "seed0001"]);
+      // The dead writer's temporary file is removed by the next changes.
+      for (let i = 0; i < 6; i++) await withState((s) => { s.timers[`c${i}000000`] = timer; });
+      expect(readdirSync(tmp).filter((f) => /^state\.[tm]/.test(f))).toEqual([]);
+    }, LIMIT_MS * 2);
+  }
+});

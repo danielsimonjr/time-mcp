@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const CHILD = resolve(import.meta.dir, "fixtures", "lock-child.ts");
+const CHILD = resolve(import.meta.dir, "fixtures", "writer-child.ts");
 const CHILD_TIMEOUT_MS = 60_000;
 
 let tmp: string;
@@ -12,7 +12,7 @@ const saved: Record<string, string | undefined> = {};
 const ENV_KEYS = ["TIME_MCP_STATE_DIR", "TIME_MCP_LOCK_TIMEOUT_MS", "TIME_MCP_LOCK_STALE_MS"];
 
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), "time-mcp-lock-"));
+  tmp = mkdtempSync(join(tmpdir(), "time-mcp-multi-"));
   for (const k of ENV_KEYS) saved[k] = process.env[k];
   process.env.TIME_MCP_STATE_DIR = tmp;
 });

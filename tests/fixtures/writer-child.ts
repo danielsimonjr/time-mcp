@@ -1,5 +1,5 @@
-// Child process for the cross-process lock test (not a test file itself).
-// Usage: bun tests/fixtures/lock-child.ts <tag> <count>
+// Child process for the multi-process tests (not a test file itself).
+// Usage: bun tests/fixtures/writer-child.ts <tag> <count>
 // Adds <count> timers through withState. TIME_MCP_STATE_DIR comes from the parent.
 import { withState } from "../../src/state.ts";
 
