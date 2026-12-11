@@ -14,7 +14,21 @@ const count = Number(process.argv[3]);
 // A step that sees its own change already in the state means that a committed change was
 // reported as lost and applied again: exit 3 (the stress counts it as a failure).
 let selfSeen = 0;
+// On a failed change, stderr names how many changes were committed before it and how long the
+// failed one waited: "COMMITTED <k> WAITED <ms>", then the error.
+let current = 0;
+let started = 0;
+process.on("uncaughtException", (err) => {
+  process.stderr.write(`COMMITTED ${current} WAITED ${(performance.now() - started).toFixed(0)}\n${err.stack ?? err}\n`);
+  process.exit(1);
+});
+process.on("unhandledRejection", (err) => {
+  process.stderr.write(`COMMITTED ${current} WAITED ${(performance.now() - started).toFixed(0)}\n${(err as Error).stack ?? err}\n`);
+  process.exit(1);
+});
 for (let i = 0; i < count; i++) {
+  current = i;
+  started = performance.now();
   await withState((s) => {
     if (Object.hasOwn(s.timers, `${tag}-${i}`)) selfSeen++;
     s.timers[`${tag}-${i}`] = {

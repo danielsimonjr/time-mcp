@@ -8,7 +8,7 @@
 // writer form an unbroken prefix, and no temporary file or old revision stays
 // beyond the stated bound. Exit code 0 only when every run passes.
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -27,25 +27,44 @@ const CHILD_TIMEOUT_MS = 120_000;
 /** Revisions kept below the highest one (store.ts KEEP), plus the highest, plus one unfinished. */
 const MAX_REVS = 4 + 1 + 1;
 
-function runChild(dir: string, tag: string, killAfterMs: number | null): Promise<number | null> {
+// Each writer's stderr and exit code go to <logs>/run<R>-<tag>.log (always written; kept for
+// writers that exit non-zero, so every failure can be classified by its message).
+const LOGS = mkdtempSync(join(tmpdir(), "time-mcp-stresslogs-"));
+
+function runChild(dir: string, tag: string, killAfterMs: number | null, log: string): Promise<number | null> {
   return new Promise((done) => {
     const env: Record<string, string | undefined> = { ...process.env, TIME_MCP_STATE_DIR: dir };
     if (clock) env.TIME_MCP_TEST_CLOCK_STEP = "1";
-    const child = spawn(process.execPath, [CHILD, tag, String(count)], { env, stdio: ["ignore", "ignore", "inherit"], timeout: CHILD_TIMEOUT_MS });
+    const t0 = performance.now();
+    const child = spawn(process.execPath, [CHILD, tag, String(count)], { env, stdio: ["ignore", "ignore", "pipe"], timeout: CHILD_TIMEOUT_MS });
+    let err = "";
+    child.stderr?.on("data", (d) => { err += d; });
     if (killAfterMs !== null) setTimeout(() => child.kill("SIGKILL"), killAfterMs);
-    child.on("close", (code) => done(code));
+    child.on("close", (code, signal) => {
+      writeFileSync(log, `exit ${code} signal ${signal} after ${(performance.now() - t0).toFixed(0)} ms\n${err}`);
+      done(code);
+    });
   });
 }
 
+/** The first line of a writer's stderr that names an error, for the summary. */
+function reason(log: string): string {
+  const text = readFileSync(log, "utf8");
+  return (text.split("\n").find((l) => /error|Error|SELF-SEEN/.test(l)) ?? "no message").trim().slice(0, 200);
+}
+
 let failed = 0;
+let exits = 0;
+let lostRuns = 0;
 const times: number[] = [];
 for (let run = 0; run < runs; run++) {
   const dir = mkdtempSync(join(tmpdir(), "time-mcp-stress-"));
   process.env.TIME_MCP_STATE_DIR = dir;
   const victim = kill ? Math.floor(Math.random() * procs) : -1;
   const t0 = performance.now();
+  const logOf = (p: number) => join(LOGS, `run${run + 1}-p${p}.log`);
   const codes = await Promise.all(
-    Array.from({ length: procs }, (_, p) => runChild(dir, `p${p}`, p === victim ? 100 + Math.random() * 1500 : null)),
+    Array.from({ length: procs }, (_, p) => runChild(dir, `p${p}`, p === victim ? 100 + Math.random() * 1500 : null, logOf(p))),
   );
   times.push(performance.now() - t0);
   const { loadState, withState } = await import("../src/state.ts");
@@ -54,8 +73,16 @@ for (let run = 0; run < runs; run++) {
   for (let p = 0; p < procs; p++) {
     const have = Array.from({ length: count }, (_, i) => Object.hasOwn(timers, `p${p}-${i}`));
     const n = have.filter(Boolean).length;
-    if (p !== victim && (codes[p] !== 0 || n !== count)) problems.push(`writer p${p}: exit ${codes[p]}, ${n} of ${count}`);
-    if (p === victim && have.some((h, i) => h && i > 0 && !have[i - 1])) problems.push(`killed writer p${p}: a gap in its changes`);
+    // LOST: a change the writer was told is committed is missing, or a gap.
+    const committed = codes[p] === 0 ? count : Number(/COMMITTED (\d+)/.exec(readFileSync(logOf(p), "utf8"))?.[1] ?? 0);
+    if (have.slice(0, committed).some((h) => !h) || have.some((h, i) => h && i > 0 && !have[i - 1])) {
+      problems.push(`LOST writer p${p}: ${n} of ${count}, ${committed} committed`);
+    }
+    if (p !== victim && codes[p] !== 0) {
+      exits++;
+      problems.push(`EXIT writer p${p}: exit ${codes[p]}, ${n} of ${count}: ${reason(logOf(p))} (log ${logOf(p)})`);
+    } else if (p !== victim && n !== count) problems.push(`LOST writer p${p}: exit 0 but ${n} of ${count}`);
+    else rmSync(logOf(p), { force: true });
   }
   const files = readdirSync(dir);
   const revs = files.filter((f) => /^state\.r\d+\.json$/.test(f)).length;
@@ -66,6 +93,7 @@ for (let run = 0; run < runs; run++) {
   if (after.filter((f) => /^state\.[tm]\d/.test(f)).length > 0) problems.push(`temporary files after one more change: ${after.join(" ")}`);
   if (problems.length) {
     failed++;
+    if (problems.some((p) => p.startsWith("LOST") || !p.startsWith("EXIT"))) lostRuns++;
     console.log(`run ${run + 1}: FAIL ${problems.join("; ")}`);
   }
   for (const f of readdirSync(dir)) unlinkSync(join(dir, f));
@@ -74,6 +102,8 @@ for (let run = 0; run < runs; run++) {
 times.sort((a, b) => a - b);
 console.log(
   `procs ${procs} x ${count}${kill ? ", one killed" : ""}${clock ? ", clock steps" : ""}: ${runs - failed} of ${runs} runs pass; ` +
-    `run time median ${times[runs >> 1].toFixed(0)} ms, max ${times[runs - 1].toFixed(0)} ms`,
+    `${lostRuns} runs with a lost update or litter, ${exits} writer exits; run time median ${times[runs >> 1].toFixed(0)} ms, max ${times[runs - 1].toFixed(0)} ms`,
 );
+if (readdirSync(LOGS).length === 0) rmdirSync(LOGS);
+else console.log(`writer logs: ${LOGS}`);
 process.exit(failed ? 1 : 0);
