@@ -78,9 +78,29 @@ parsing.
   Removal keeps 4 revisions below the highest and waits for a writer that still
   runs (for at most 64 revisions and 2 minutes, so a reused process id cannot
   stop it for ever).
-  A claim without a revision whose process is gone, or that is older than
-  10 s, is skipped and the writer takes the next number.
-  A killed writer therefore blocks nobody, and no clock or lease decides safety.
+  A claim without a revision whose process is gone, or that this process has
+  seen unchanged for 10 s, is skipped and the writer takes the
+  next number. A killed writer therefore blocks nobody.
+  **Invariants**, each with the tests that fail when it breaks:
+  1. A revision name appears only with its complete content (a closed, flushed
+     file is linked or renamed). Tests: "no partial revision is ever visible".
+  2. One writer per number: every writer takes `state.r<N>.claim` by exclusive
+     create first; a claim goes only after its revision. Tests: "a writer
+     without links and a writer with links on the same number".
+  3. A writer that skips a claim holds a claim above it and then looks again at
+     each skipped number. Tests: "a writer that skips a dead claim".
+  4. A revision counts only when nothing above it exists and no live claim
+     waits above it, or the next revision names its random id as parent.
+     Tests: "freed numbers", "a paused writer never overwrites".
+  5. No decision reads the wall clock or a file time; ages are this process's
+     monotonic observation. Tests: "writers whose wall clocks differ by two
+     hours"; the `--clock` stress.
+  6. EPERM, EACCES and EBUSY mean "busy: look again", never "gone" or a crash.
+     Tests: "Windows busy errors".
+  7. A revision that does not parse is never built over; it is set aside.
+     Tests: "a damaged revision after a crash of the machine".
+  8. A change is a pure function of the state it read; only the committed
+     attempt's result is returned. Tests: `retry-handlers.test.ts`.
   The design assumes atomic links, exclusive creates and renames, a local file
   system, and that all writers run on one computer.
   **Power loss:** each revision file is flushed before it gets its name (about
