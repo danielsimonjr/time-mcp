@@ -4,6 +4,7 @@ import { renameSync } from "node:fs";
 import { DateTime } from "luxon";
 import { z } from "zod";
 import { retentionSettings } from "./settings.js";
+import { testSwitch } from "./test-switch.js";
 export { retentionSettings };
 import { commit, markOf, mirrorPath, otherHasTurn, pausePoint, readHead, readText, releaseTurn, setting, stateDir, takeTurn } from "./store.js";
 
@@ -287,8 +288,8 @@ function toDoc(state: State): Record<string, unknown> {
 export const roundsLost: number[] = [];
 
 /** Consecutive losses after which a writer asks for the turn, and how long others honour it. */
-const TURN_AFTER = Number(process.env.TIME_MCP_TEST_TURN_AFTER) || 3;
-const TURN_LEASE_MS = Number(process.env.TIME_MCP_TEST_TURN_LEASE_MS) || 250;
+const TURN_AFTER = Number(testSwitch("TIME_MCP_TEST_TURN_AFTER")) || 3;
+const TURN_LEASE_MS = Number(testSwitch("TIME_MCP_TEST_TURN_LEASE_MS")) || 250;
 
 /** Thrown when other writers won every attempt until the bound. Nothing was changed. */
 export class BusyError extends Error {}
@@ -313,7 +314,7 @@ async function commitLoop<T>(step: (s: State) => Promise<T> | T, save: (result: 
       const result = await step(cur.state);
       if (!save(result)) return result;
       if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) {
-        if (process.env.TIME_MCP_TEST_ROUNDS) roundsLost.push(attempt);
+        if (testSwitch("TIME_MCP_TEST_ROUNDS")) roundsLost.push(attempt);
         return result;
       }
       if (performance.now() >= deadline) {

@@ -291,6 +291,8 @@ so no test touches your real `~/.time-mcp/` folder. The multi-process test runs 
 child processes that save 120 timers between them. The time zone test runs the
 alarm parser in child processes under several `TZ` values with a pinned clock.
 The interleaving tests stop a writer at each step and resume or kill it.
+The `TIME_MCP_TEST_*` switches (pause points, turn settings, round counts) work
+only when `NODE_ENV` is `test`; a production process ignores them.
 `bun scripts/stress.ts --procs 8 --count 50 --runs 30 [--kill] [--clock]` runs
 the stress test of separate writers.
 

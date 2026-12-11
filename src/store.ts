@@ -23,6 +23,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { testSwitch } from "./test-switch.js";
 
 // Settings (milliseconds, from the environment; a blank, non-numeric, zero or
 // negative value gives the default, and a value out of range is clamped):
@@ -107,7 +108,7 @@ function sleepSync(ms: number): void {
  */
 const pausedAt = new Set<string>();
 export function pausePoint(point: string): void {
-  const spec = process.env.TIME_MCP_TEST_PAUSE;
+  const spec = testSwitch("TIME_MCP_TEST_PAUSE");
   if (!spec) return;
   const colon = spec.indexOf(":");
   const points = spec.slice(0, colon).split("+");

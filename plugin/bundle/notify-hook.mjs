@@ -35,6 +35,16 @@ var init_settings = __esm({
   }
 });
 
+// src/test-switch.ts
+function testSwitch(name) {
+  return process.env.NODE_ENV === "test" ? process.env[name] : void 0;
+}
+var init_test_switch = __esm({
+  "src/test-switch.ts"() {
+    "use strict";
+  }
+});
+
 // src/store.ts
 import { randomBytes } from "node:crypto";
 import {
@@ -84,7 +94,7 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 function pausePoint(point) {
-  const spec = process.env.TIME_MCP_TEST_PAUSE;
+  const spec = testSwitch("TIME_MCP_TEST_PAUSE");
   if (!spec) return;
   const colon = spec.indexOf(":");
   const points = spec.slice(0, colon).split("+");
@@ -410,6 +420,7 @@ var SETTINGS, KEEP, seen, STALL_LIMIT, STALL_AGE_MS, RETRY_DELAYS_MS, TRANSIENT,
 var init_store = __esm({
   "src/store.ts"() {
     "use strict";
+    init_test_switch();
     SETTINGS = {
       TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
       TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 }
@@ -26650,7 +26661,7 @@ async function commitLoop(step, save, timeoutMs) {
       const result = await step(cur.state);
       if (!save(result)) return result;
       if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) {
-        if (process.env.TIME_MCP_TEST_ROUNDS) roundsLost.push(attempt);
+        if (testSwitch("TIME_MCP_TEST_ROUNDS")) roundsLost.push(attempt);
         return result;
       }
       if (performance.now() >= deadline) {
@@ -26687,6 +26698,7 @@ var init_state = __esm({
     init_luxon();
     init_zod();
     init_settings();
+    init_test_switch();
     init_store();
     Timestamp = external_exports.string().refine((v) => DateTime.fromISO(v).isValid, "not an ISO 8601 timestamp");
     TimerRecordSchema = external_exports.object({
@@ -26719,8 +26731,8 @@ var init_state = __esm({
     isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
     FORMAT = 1;
     roundsLost = [];
-    TURN_AFTER = Number(process.env.TIME_MCP_TEST_TURN_AFTER) || 3;
-    TURN_LEASE_MS = Number(process.env.TIME_MCP_TEST_TURN_LEASE_MS) || 250;
+    TURN_AFTER = Number(testSwitch("TIME_MCP_TEST_TURN_AFTER")) || 3;
+    TURN_LEASE_MS = Number(testSwitch("TIME_MCP_TEST_TURN_LEASE_MS")) || 250;
     BusyError = class extends Error {
     };
     queue = Promise.resolve();

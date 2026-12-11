@@ -40060,6 +40060,11 @@ function retentionSettings() {
   return { retentionDays: positive("TIME_MCP_RETENTION_DAYS"), maxRecords: positive("TIME_MCP_MAX_RECORDS") };
 }
 
+// src/test-switch.ts
+function testSwitch(name) {
+  return process.env.NODE_ENV === "test" ? process.env[name] : void 0;
+}
+
 // src/store.ts
 import { randomBytes } from "node:crypto";
 import {
@@ -40127,7 +40132,7 @@ function sleepSync(ms) {
 }
 var pausedAt = /* @__PURE__ */ new Set();
 function pausePoint(point) {
-  const spec = process.env.TIME_MCP_TEST_PAUSE;
+  const spec = testSwitch("TIME_MCP_TEST_PAUSE");
   if (!spec) return;
   const colon = spec.indexOf(":");
   const points = spec.slice(0, colon).split("+");
@@ -40654,8 +40659,8 @@ function toDoc(state) {
   return out;
 }
 var roundsLost = [];
-var TURN_AFTER = Number(process.env.TIME_MCP_TEST_TURN_AFTER) || 3;
-var TURN_LEASE_MS = Number(process.env.TIME_MCP_TEST_TURN_LEASE_MS) || 250;
+var TURN_AFTER = Number(testSwitch("TIME_MCP_TEST_TURN_AFTER")) || 3;
+var TURN_LEASE_MS = Number(testSwitch("TIME_MCP_TEST_TURN_LEASE_MS")) || 250;
 var BusyError = class extends Error {
 };
 async function commitLoop(step, save, timeoutMs) {
@@ -40670,7 +40675,7 @@ async function commitLoop(step, save, timeoutMs) {
       const result = await step(cur.state);
       if (!save(result)) return result;
       if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) {
-        if (process.env.TIME_MCP_TEST_ROUNDS) roundsLost.push(attempt);
+        if (testSwitch("TIME_MCP_TEST_ROUNDS")) roundsLost.push(attempt);
         return result;
       }
       if (performance.now() >= deadline) {

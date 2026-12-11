@@ -33,7 +33,7 @@ const LOGS = mkdtempSync(join(tmpdir(), "time-mcp-stresslogs-"));
 
 function runChild(dir: string, tag: string, killAfterMs: number | null, log: string): Promise<number | null> {
   return new Promise((done) => {
-    const env: Record<string, string | undefined> = { ...process.env, TIME_MCP_STATE_DIR: dir, TIME_MCP_TEST_ROUNDS: "1" };
+    const env: Record<string, string | undefined> = { ...process.env, NODE_ENV: "test", TIME_MCP_STATE_DIR: dir, TIME_MCP_TEST_ROUNDS: "1" };
     if (clock) env.TIME_MCP_TEST_CLOCK_STEP = "1";
     const t0 = performance.now();
     const child = spawn(process.execPath, [CHILD, tag, String(count)], { env, stdio: ["ignore", "ignore", "pipe"], timeout: CHILD_TIMEOUT_MS });
