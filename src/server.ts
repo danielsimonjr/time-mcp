@@ -8,6 +8,15 @@ export function buildServer(): McpServer {
     { name: "time-mcp", version: PKG_VERSION },
     { capabilities: { tools: {} } },
   );
+  // The SDK keeps its tools in a plain object, so a lookup of a name such as
+  // 'toString' finds an Object.prototype member and answers "disabled". A map
+  // with no prototype makes such a name "not found". When the SDK changes the
+  // field, the server keeps the SDK behaviour and a test fails.
+  const registry = server as unknown as { _registeredTools?: unknown };
+  const current = registry._registeredTools;
+  if (current && typeof current === "object" && Object.keys(current).length === 0) {
+    registry._registeredTools = Object.create(null);
+  }
 
   for (const tool of TOOLS) {
     const handler = HANDLERS[tool.name];

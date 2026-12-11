@@ -107,3 +107,23 @@ describe("MCP 2026-07-28 protocol", () => {
     expect(payload.timezone).toBe("UTC");
   });
 });
+
+describe("tools/call with a name that is a member of Object.prototype", () => {
+  const handler = createMcpHandler(buildServer);
+  const meta = {
+    "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+    "io.modelcontextprotocol/clientInfo": { name: "bun:test", version: "1.0.0" },
+    "io.modelcontextprotocol/clientCapabilities": {},
+  };
+  for (const name of ["toString", "__proto__", "constructor", "hasOwnProperty", "no_such_tool"]) {
+    it(`'${name}' is reported as not found`, async () => {
+      const before = Object.getOwnPropertyNames(Object.prototype).sort();
+      const res = await handler.fetch(
+        mcpRequest({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: {}, _meta: meta } }, { toolName: name }),
+      );
+      const json = (await res.json()) as { error?: { message: string } };
+      expect(json.error?.message).toBe(`Tool ${name} not found`);
+      expect(Object.getOwnPropertyNames(Object.prototype).sort()).toEqual(before);
+    });
+  }
+});

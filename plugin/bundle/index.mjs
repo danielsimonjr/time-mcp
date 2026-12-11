@@ -43857,6 +43857,11 @@ function buildServer() {
     { name: "time-mcp", version: PKG_VERSION },
     { capabilities: { tools: {} } }
   );
+  const registry2 = server;
+  const current = registry2._registeredTools;
+  if (current && typeof current === "object" && Object.keys(current).length === 0) {
+    registry2._registeredTools = /* @__PURE__ */ Object.create(null);
+  }
   for (const tool of TOOLS) {
     const handler = HANDLERS[tool.name];
     const inputSchema = fromJsonSchema2(tool.inputSchema);
