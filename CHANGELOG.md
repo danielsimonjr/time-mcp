@@ -5,7 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [0.6.0]
+
+### Security
+
+- **Record ids can no longer reach `Object.prototype`.** Ids such as `__proto__`, `constructor` and `toString` made `timer_cancel`, `stopwatch_stop` and `alarm_cancel` write onto `Object.prototype`, and made the check tools answer `ok` for records that do not exist. Record maps now have no prototype (also after a load), every lookup is an own-key test, and an id must match `[A-Za-z0-9_-]{1,64}` and must not name an `Object.prototype` member. Such ids now give "not found".
+- **Labels cannot forge notification lines.** The notify hook printed labels unescaped into `additionalContext`. Start tools now replace control characters, line and paragraph separators and bidi controls with a space, and refuse a label above 200 characters. The hook cleans labels and ids again when it prints them.
+
+### Fixed
+
+- **Alarm times do not depend on the process time zone.** Natural-language times (`in 2 hours`, `5pm tomorrow`) shifted by the offset between the system zone and the alarm zone. They are now read against the current instant and the alarm zone's offset; a wall-clock result uses the offset of its own date. A lowercase `z` suffix is read as UTC.
+- **No data loss on a read error.** Only a missing state file means an empty state. Any other read error fails the tool call with a clear message and writes nothing. Transient sharing errors retry three times first.
+- **No lost updates between processes.** A lock file (`state.json.lock`, with owner pid, token and time) now covers each load, change and save step of the server and of the notify hook. A lock whose process is gone, or that is older than `TIME_MCP_LOCK_STALE_MS` (default 30000), is taken over. A caller waits at most `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000) and then fails with an error that names the holder pid.
+- **Malformed records are kept.** A record that fails validation is not shown, is named on stderr, and is written back unchanged on the next save.
+- **Timestamps are validated on load.** A record with a timestamp that is not ISO 8601 is handled as a malformed record. The hook no longer prints `NaNd ago`.
+- **A blank `TIME_MCP_STATE_DIR` counts as absent.** Every mutating tool threw `ENOENT` before.
+- **No stray files.** A failed save removes its temporary file (no `.tmp.failed` files). Read-only tools no longer rename a corrupt state file; the next change moves it to `state.json.corrupted.<timestamp>`.
+- **The notify hook runs when started through a symlink.** The entry guard now compares real paths. The hook also waits for its output to flush before it exits.
+- **Docs match the code.** README names oxlint and protocol revision 2025-11-25; the skill names `plugin/skills/time/` and the `convert_time(source_timezone, time, target_timezone)` order. Stale comments are gone.
+
+### Changed
+
+- **Durations above 36500 days are refused** with "is too large". They threw a library internal error before.
+- **Invalid clock times are refused.** `today at 25:99`, `tomorrow at 24:00` and ISO times with an hour above 23 or a minute or second above 59 no longer roll into the next day.
+- **A DST-gap time is refused by `alarm_set`,** with the same message as `convert_time`. `alarm_set` moved it forward before. A time that occurs twice at a fall-back takes the earlier offset in both tools.
+- **One zone validator for every tool.** Only IANA names are valid: `alarm_set` no longer accepts `UTC+5`. A blank `timezone` means the tool's default zone. An invalid zone gives `Unknown IANA timezone: '<name>'` in every tool (`convert_time` said "Unknown source/target timezone"; `alarm_set` said "Could not parse alarm time").
+- **`label: null` and `timezone: null` are refused by the validator,** as the published schema already refused them. The served `tools/list` output is unchanged.
+
+### CI
 
 - **CI job names no longer carry the Bun version.** The `build` job in `.github/workflows/ci.yml` now has the explicit name `build (${{ matrix.os }})`, so a Bun bump no longer renames the required checks. The required names are `build (ubuntu-latest)` and `build (windows-latest)`.
 

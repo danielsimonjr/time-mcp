@@ -43788,7 +43788,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 var PKG_VERSION = (() => {
   try {
-    return "0.5.0";
+    return "0.6.0";
   } catch {
     const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
     return JSON.parse(readFileSync3(resolve(root, "package.json"), "utf8")).version;
