@@ -24,7 +24,7 @@ A judgment layer over the `time-mcp` server's 14 tools — current time lookup, 
 
 ### Timer
 
-`timer_start(duration, label?)` takes a duration string (`"5m"`, `"1h30m"`, `"90s"`, `"1d2h3m4s"`, or a bare integer of seconds) and returns an 8-character `timer_id`. Use `timer_check(timer_id)` to get status (`running`/`expired`/`cancelled`) and remaining seconds, `timer_cancel(timer_id)` to stop it early (idempotent — cancelling an already-cancelled timer is fine), and `timer_list()` to see all timers regardless of state.
+`timer_start(duration, label?)` takes a duration string (`"5m"`, `"1h30m"`, `"90s"`, `"1d2h3m4s"`, or a bare integer of seconds) and returns an 8-character `timer_id`. Use `timer_check(timer_id)` to get status (`running`/`expired`/`cancelled`) and remaining seconds, `timer_cancel(timer_id)` to stop it early (idempotent — cancelling an already-cancelled timer is fine), and `timer_list()` to see all timers regardless of state (finished records older than `TIME_MCP_RETENTION_DAYS`, default 30, are removed).
 
 ### Stopwatch
 
@@ -32,7 +32,7 @@ A judgment layer over the `time-mcp` server's 14 tools — current time lookup, 
 
 ### Alarm
 
-`alarm_set(when, label?, timezone?)` accepts natural language (`"in 4h"`, `"tomorrow at 9am"`) or an absolute string (`"2030-12-31 23:59:00"`) and returns an `alarm_id`. Naive absolute times and "today/tomorrow" phrasing are anchored to `timezone` if given, else UTC — pass the user's zone explicitly rather than assuming local. `alarm_check(alarm_id)` reports status (`pending`/`fired`/`cancelled`) and seconds until fire; `alarm_cancel(alarm_id)` cancels (idempotent); `alarm_list()` lists all alarms across every status.
+`alarm_set(when, label?, timezone?)` accepts natural language (`"in 4h"`, `"tomorrow at 9am"`) or an absolute string (`"2030-12-31 23:59:00"`) and returns an `alarm_id`. Naive absolute times and "today/tomorrow" phrasing are anchored to `timezone` if given, else UTC — pass the user's zone explicitly rather than assuming local. `alarm_check(alarm_id)` reports status (`pending`/`fired`/`cancelled`) and seconds until fire; `alarm_cancel(alarm_id)` cancels (idempotent); `alarm_list()` lists all alarms across every status (within the same retention period).
 
 ## Picking the right family
 

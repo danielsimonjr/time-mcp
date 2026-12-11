@@ -75,12 +75,19 @@ parsing.
   non-numeric, zero or negative value gives the default.
   **Guarantee:** while every holder finishes inside the lease, only one process
   at a time changes the state file. A holder that pauses longer than the lease
-  can lose the lock; it sees the loss just before its save and saves nothing.
+  can lose the lock. It checks the lock just before its rename and then saves
+  nothing; a pause between that check and the rename can still lose the other
+  holder's change. A guard left by a killed process delays changes for at most
+  one lease; two waiters that remove one stale guard at the same instant can
+  both continue (a narrow window that needs a crash first). A change removes
+  `.state-*.tmp` files older than the lease, which a crashed save leaves.
 - **Bounded state file.** Each change removes records that finished more than
-  `TIME_MCP_RETENTION_DAYS` (default 30) ago: a timer or alarm when it was
-  cancelled, or else at its expiry or fire time; a stopwatch when it was
-  stopped. A start tool refuses a new record when the file holds
-  `TIME_MCP_MAX_RECORDS` (default 10000) valid records. Malformed records are
+  `TIME_MCP_RETENTION_DAYS` (default 30, range 1 to 36500) ago: a timer or
+  alarm when it was cancelled, or else at its expiry or fire time; a stopwatch
+  when it was stopped. The list tools therefore show records of that period
+  only. A start tool refuses a new record when the file holds
+  `TIME_MCP_MAX_RECORDS` (default 10000, range 1 to 1000000) valid records. A
+  blank, non-numeric or non-positive value gives the default. Malformed records are
   never removed and never counted. Unknown top-level keys are kept.
 - **No silent data loss.** Only a missing state file means an empty state; any
   other read error fails the tool call and writes nothing. A record that fails
@@ -105,7 +112,8 @@ parsing.
   fall-back takes the earlier offset (the first occurrence).
 - **Process time zone does not matter.** Natural-language alarm times are read
   against the current instant and the offset of the alarm's zone. A duration
-  after `in` (`in 2h`, `in 2 hours`, `in 1 hour 30 minutes`) is added to the
+  after `in` or before `from now` / `later` (`in 2h`, `in 2 hours`, `in an
+  hour`, `in half an hour`, `in 1.5 hours`, `2 weeks from now`) is added to the
   current instant; a day is 86400 seconds. Durations are at most 36500 days.
   A date without a time (`2026-03-10`) means 12:00 in the alarm's zone.
 
