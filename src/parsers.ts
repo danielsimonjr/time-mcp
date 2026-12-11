@@ -80,12 +80,24 @@ export function parseAlarmTime(s: string, tzName?: string | null, now: DateTime 
   const zone = resolveZone(tzName, () => "UTC");
   const strict = strictParse(s, zone, now);
   if (strict) return strict;
-  // Fallback: chrono-node with forwardDate
-  const results = chrono.parse(s, new Date(), { forwardDate: true });
-  if (results.length > 0) {
-    const date = results[0].start.date();
-    const dt = DateTime.fromJSDate(date).setZone(zone, { keepLocalTime: true });
-    if (dt.isValid) return dt;
+  // Natural language: chrono-node reads the text against the current instant and
+  // the zone's current offset, so the process time zone never takes part.
+  const reference = { instant: now.toJSDate(), timezone: now.setZone(zone).offset };
+  const [result] = chrono.parse(s, reference, { forwardDate: true });
+  if (result) {
+    const start = result.start;
+    // An explicit zone in the text, or a relative phrase ("in 2 hours"): chrono's instant is exact.
+    if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
+    // A wall-clock reading: rebuild it in the IANA zone, so the offset on that
+    // date applies (not today's offset) and the wall-clock rules hold.
+    return wallClock(zone, {
+      year: start.get("year") ?? now.year,
+      month: start.get("month") ?? now.month,
+      day: start.get("day") ?? now.day,
+      hour: start.get("hour") ?? 0,
+      minute: start.get("minute") ?? 0,
+      second: start.get("second") ?? 0,
+    });
   }
   throw new Error(`Could not parse alarm time: '${s}'`);
 }

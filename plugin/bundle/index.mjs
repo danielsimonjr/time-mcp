@@ -43342,11 +43342,19 @@ function parseAlarmTime(s2, tzName, now3 = DateTime.utc()) {
   const zone = resolveZone(tzName, () => "UTC");
   const strict2 = strictParse(s2, zone, now3);
   if (strict2) return strict2;
-  const results = parse4(s2, /* @__PURE__ */ new Date(), { forwardDate: true });
-  if (results.length > 0) {
-    const date5 = results[0].start.date();
-    const dt = DateTime.fromJSDate(date5).setZone(zone, { keepLocalTime: true });
-    if (dt.isValid) return dt;
+  const reference = { instant: now3.toJSDate(), timezone: now3.setZone(zone).offset };
+  const [result] = parse4(s2, reference, { forwardDate: true });
+  if (result) {
+    const start = result.start;
+    if (start.isCertain("timezoneOffset")) return DateTime.fromJSDate(result.date()).setZone(zone);
+    return wallClock(zone, {
+      year: start.get("year") ?? now3.year,
+      month: start.get("month") ?? now3.month,
+      day: start.get("day") ?? now3.day,
+      hour: start.get("hour") ?? 0,
+      minute: start.get("minute") ?? 0,
+      second: start.get("second") ?? 0
+    });
   }
   throw new Error(`Could not parse alarm time: '${s2}'`);
 }
