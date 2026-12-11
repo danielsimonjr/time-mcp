@@ -60,27 +60,38 @@ parsing.
   When wired as a `UserPromptSubmit` hook in `~/.claude/settings.json`, it
   injects emoji-prefixed notifications for timers/alarms that have fired since
   the last check (one-shot via `notified_at`). See **Notification hook** below.
-- **Persistent state** at `~/.time-mcp/state.json` (override via
-  `TIME_MCP_STATE_DIR` env var; a blank value counts as absent). Writes go to a
-  temporary file and then replace the state file; a failed write removes its
-  temporary file. UTF-8 throughout — emoji and accented labels round-trip cleanly.
-- **Cross-process lock.** Every change (server tools and the notification hook)
-  holds the lock file `state.json.lock` for its load, change and save step. A
-  lock is stale when its process no longer exists, or when its time differs from
-  the clock by more than `TIME_MCP_LOCK_STALE_MS` (default 30000, range 1000 to
-  3600000) in either direction. A waiter removes a stale lock only while it holds
-  the guard file `state.json.lock.guard`, and judges the lock again first. A
-  caller waits at most `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000, range 1 to
-  60000) and then fails with an error that names the holder pid. A blank,
-  non-numeric, zero or negative value gives the default.
-  **Guarantee:** while every holder finishes inside the lease, only one process
-  at a time changes the state file. A holder that pauses longer than the lease
-  can lose the lock. It checks the lock just before its rename and then saves
-  nothing; a pause between that check and the rename can still lose the other
-  holder's change. A guard left by a killed process delays changes for at most
-  one lease; two waiters that remove one stale guard at the same instant can
-  both continue (a narrow window that needs a crash first). A change removes
-  `.state-*.tmp` files older than the lease, which a crashed save leaves.
+- **Persistent state** in `~/.time-mcp/` (override via `TIME_MCP_STATE_DIR`
+  env var; a blank value counts as absent). UTF-8 throughout — emoji and
+  accented labels round-trip cleanly.
+- **Changes by revision, no lock.** Each change is a new file
+  `state.r<N>.json`, and the file with the highest `N` is the state.
+  A writer reads revision `N`, writes the new content to its own temporary
+  file, and links that file to the name of revision `N+1`.
+  The link fails when the name exists, so exactly one writer gets each number.
+  A writer that loses reads the new state and applies its change again.
+  Old revisions are removed lowest first; the removal stops at a revision whose
+  writer still runs. A writer that links a removed number below the highest
+  revision sees that revision `N+1` does not name it as parent, and applies its
+  change again. No step depends on time, a lease or a process that must finish,
+  so a killed writer blocks nobody. The design assumes that a link and an
+  exclusive create are atomic, that all writers run on one computer (the
+  process check), and that the folder is on a local file system.
+  A file system without hard links (FAT, exFAT, some shares) uses an exclusive
+  create instead; there, a writer killed while it writes a revision stops all
+  later changes until its file is removed by hand.
+  `state.json` is a copy of the highest revision for older versions and people.
+  Settings (milliseconds): `TIME_MCP_LOCK_TIMEOUT_MS` (default 5000, range 1
+  to 60000) bounds how long a change tries again when other writers win;
+  `TIME_MCP_HOOK_TIMEOUT_MS` (default 1000, range 1 to 60000) is the same bound
+  for the notification hook. A blank, non-numeric, zero or negative value gives
+  the default. `TIME_MCP_LOCK_STALE_MS` is read and ignored.
+  **With time-mcp 0.5.0 in the same folder:** 0.5.0 takes no lock and reads and
+  writes only `state.json`. This version merges a `state.json` that has no
+  revision mark into the next change; a record only gains values (a cancel,
+  stop or notification time), so the merge keeps the changes of both. A 0.5.0
+  write that lands between this version's read and its copy to `state.json` can
+  be replaced by the copy, and 0.5.0 can overwrite a change it did not read.
+  No change of this version that is in a revision is lost.
 - **Bounded state file.** Each change removes records that finished more than
   `TIME_MCP_RETENTION_DAYS` (default 30, range 1 to 36500) ago: a timer or
   alarm when it was cancelled, or else at its expiry or fire time; a stopwatch
@@ -218,8 +229,12 @@ repeat. Output looks like:
 
 The hook shows at most `TIME_MCP_HOOK_MAX_LINES` records per prompt (default
 20, range 1 to 1000) and one line that counts the others; those show on the
-next prompt. With nothing due, the hook takes no lock and writes nothing. With
-something due, it waits for the lock at most `TIME_MCP_LOCK_TIMEOUT_MS`.
+next prompt. With nothing due, the hook reads the highest revision, writes
+nothing and loads no date or schema library. With something due, it commits the
+notification marks as a new revision. When other writers win until
+`TIME_MCP_HOOK_TIMEOUT_MS`, it prints nothing and marks nothing, so the records
+show on the next prompt. A hook that is killed after its commit and before it
+prints loses that notification.
 
 The hook fails silently — any unexpected error returns exit code 0 with no
 output, so a malformed state file or missing build never blocks your prompt.
@@ -236,9 +251,12 @@ bun run check:bundle-content   # committed bundles equal a fresh build
 ```
 
 A preload (`tests/setup.ts`) sets `TIME_MCP_STATE_DIR` to a temporary folder,
-so no test touches your real `~/.time-mcp/state.json`. The lock test runs two
+so no test touches your real `~/.time-mcp/` folder. The multi-process test runs two
 child processes that save 120 timers between them. The time zone test runs the
 alarm parser in child processes under several `TZ` values with a pinned clock.
+The interleaving tests stop a writer at each step and resume or kill it.
+`bun scripts/stress.ts --procs 8 --count 50 --runs 30 [--kill] [--clock]` runs
+the stress test of separate writers.
 
 ## License
 
