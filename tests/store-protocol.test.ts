@@ -4,7 +4,7 @@ import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from "bun:te
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commit, listRevs, readHead } from "../src/store.js";
+import { commit, io, listRevs, readHead } from "../src/store.js";
 import { loadState, withState } from "../src/state.js";
 
 let tmp: string;
@@ -128,6 +128,31 @@ describe("the fallback without hard links", () => {
     expect(files.filter((f) => f.endsWith(".claim")).length).toBeLessThanOrEqual(6);
     expect(files.filter((f) => f.startsWith("state.t"))).toEqual([]);
   });
+});
+
+describe("Windows busy errors (a name under removal, a held file) mean: look again", () => {
+  const busy = (c: string) => Object.assign(new Error(`${c}: forced`), { code: c });
+  for (const c of ["EPERM", "EACCES", "EBUSY"]) {
+    for (const op of ["writeNew", "link", "rename"] as const) {
+      it(`${c} from ${op} the first two times: the change commits, nothing else changes`, async () => {
+        if (op === "rename") process.env.TIME_MCP_TEST_NO_LINK = "1";
+        await withState((s) => { s.timers.keep0001 = timer; });
+        const real = io[op] as (...a: unknown[]) => unknown;
+        let left = 2;
+        (io as Record<string, unknown>)[op] = (...a: unknown[]) => {
+          const target = String(a[op === "writeNew" ? 0 : 1]);
+          if (left > 0 && (op !== "writeNew" || target.endsWith(".claim"))) { left--; throw busy(c); }
+          return real(...a);
+        };
+        try {
+          await withState((s) => { s.timers.next0001 = timer; });
+        } finally {
+          (io as Record<string, unknown>)[op] = real;
+        }
+        expect(await ids()).toEqual(["keep0001", "next0001"]);
+      });
+    }
+  }
 });
 
 describe("first start and upgrade", () => {

@@ -29,9 +29,9 @@ afterEach(() => {
 
 const timer = { label: null, started_at: "2030-01-01T00:00:00.000Z", expires_at: "2030-01-01T00:05:00.000Z", cancelled_at: null };
 
-function startA(point: string, extra: Record<string, string> = {}): { child: ChildProcess; done: Promise<number | null>; flag: string } {
-  const flag = join(signals, point);
-  const child = spawn(process.execPath, [CHILD, "a", "1"], {
+function startA(point: string, extra: Record<string, string> = {}, tag = "a"): { child: ChildProcess; done: Promise<number | null>; flag: string } {
+  const flag = join(signals, `${tag}-${point}`);
+  const child = spawn(process.execPath, [CHILD, tag, "1"], {
     env: { ...process.env, TIME_MCP_STATE_DIR: tmp, TIME_MCP_TEST_PAUSE: `${point}:${flag}`, ...extra },
     stdio: "ignore",
     timeout: LIMIT_MS,
@@ -117,6 +117,30 @@ describe(`a writer killed at any point blocks nobody and loses nothing committed
   }
 });
 }
+
+// Invariant: no decision of the store depends on the wall clock or a file time, so two writers
+// whose clocks differ by hours behave as if their clocks agreed.
+describe("writers whose wall clocks differ by two hours", () => {
+  const H2 = String(2 * 3_600_000);
+  for (const [aOff, bOff] of [[`-${H2}`, H2], [H2, `-${H2}`]]) {
+    for (const bPoint of ["skipped", "claimed", "linked"]) {
+      it(`A (clock ${Number(aOff) > 0 ? "+" : "-"}2 h) holds number 2; B (clock ${Number(bOff) > 0 ? "+" : "-"}2 h) pauses after "${bPoint}": both changes stay`, async () => {
+        await seed();
+        const a = startA("claimed", { TIME_MCP_TEST_CLOCK_OFFSET_MS: aOff });
+        await waitFor(`${a.flag}.at`);
+        const b = startA(bPoint, { TIME_MCP_TEST_CLOCK_OFFSET_MS: bOff }, "b");
+        const until = Date.now() + 1500; // B may wait for A's live claim and never reach its point
+        while (!existsSync(`${b.flag}.at`) && Date.now() < until) await Bun.sleep(5);
+        writeFileSync(`${a.flag}.go`, "");
+        await Bun.sleep(300);
+        writeFileSync(`${b.flag}.go`, "");
+        expect(await a.done).toBe(0);
+        expect(await b.done).toBe(0);
+        expect(await ids()).toEqual(["a-0", "b-0", "seed0001"]);
+      }, LIMIT_MS * 2);
+    }
+  }
+});
 
 describe("a writer that skips a dead claim", () => {
   it("A skips the dead claim of number 2 and pauses; B takes number 2 and commits; A resumes: both changes stay", async () => {

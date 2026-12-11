@@ -47,7 +47,6 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeSync
 } from "node:fs";
@@ -65,13 +64,18 @@ function setting(name) {
   }
   return Math.min(max, Math.max(min, n2));
 }
-function stalled(dir, mark, r, top) {
-  if (r >= top - STALL_LIMIT) return false;
-  try {
-    return Math.abs(Date.now() - statSync(tmpPath(dir, mark.pid, mark.id)).mtimeMs) > STALL_AGE_MS;
-  } catch {
-    return false;
+function unchangedFor(key, text) {
+  const now2 = performance.now();
+  const s2 = seen.get(key);
+  if (!s2 || s2.text !== text) {
+    if (seen.size > 1e3) seen.clear();
+    seen.set(key, { text, since: now2 });
+    return 0;
   }
+  return now2 - s2.since;
+}
+function stalled(dir, mark, r, top) {
+  return r < top - STALL_LIMIT && unchangedFor(tmpPath(dir, mark.pid, mark.id), "tmp") > STALL_AGE_MS;
 }
 function stateDir() {
   const fromEnv = process.env.TIME_MCP_STATE_DIR?.trim();
@@ -235,7 +239,7 @@ function linksHere(dir) {
 }
 function claimByLink(tmp, name) {
   try {
-    linkSync(tmp, name);
+    io.link(tmp, name);
     return true;
   } catch (err) {
     if (code(err) === "EEXIST" || NO_LINK.has(code(err)) || TRANSIENT.has(code(err))) return false;
@@ -244,27 +248,27 @@ function claimByLink(tmp, name) {
 }
 function claimLive(dir, n2) {
   let text;
-  let age;
   try {
     text = readText(claimPath(dir, n2));
-    age = Math.abs(Date.now() - statSync(claimPath(dir, n2)).mtimeMs);
   } catch {
-    return false;
+    return true;
   }
   if (text === null) return false;
-  const pid = Number(text);
+  const pid = Number(text.split(" ")[0]);
+  const age = unchangedFor(claimPath(dir, n2), text);
   return Number.isInteger(pid) && pid > 0 ? processAlive(pid) && age < CLAIM_STALE_MS : age < CLAIM_PID_GRACE_MS;
 }
 function claimByRename(dir, n2) {
   for (let m = n2; ; m++) {
     try {
-      writeNew(claimPath(dir, m), String(process.pid));
+      io.writeNew(claimPath(dir, m), `${process.pid} ${randomBytes(6).toString("hex")}`);
       let stale = existsSync(revPath(dir, m));
       for (let k = n2; k < m && !stale; k++) stale = existsSync(revPath(dir, k)) || claimLive(dir, k);
       if (!stale) return m;
       removeQuietly(claimPath(dir, m));
       return null;
     } catch (err) {
+      if (TRANSIENT.has(code(err))) return null;
       if (code(err) !== "EEXIST") throw err;
     }
     if (existsSync(revPath(dir, m)) || claimLive(dir, m)) return null;
@@ -312,8 +316,12 @@ function commit(dir, base, body, foreignText, deadline) {
       pausePoint("claimed");
       if (links) taken = claimByLink(copy ?? tmp, revPath(dir, n2));
       else if (copy) {
-        renameRetry(copy, revPath(dir, n2));
-        taken = true;
+        try {
+          renameRetry(copy, revPath(dir, n2));
+          taken = true;
+        } catch (err) {
+          if (!TRANSIENT.has(code(err))) throw err;
+        }
       }
     } finally {
       if (copy) removeQuietly(copy);
@@ -331,8 +339,10 @@ function commit(dir, base, body, foreignText, deadline) {
   }
 }
 function takeTurn(dir) {
+  const text = `${process.pid} ${randomBytes(6).toString("hex")}`;
   try {
-    writeNew(turnPath(dir), String(process.pid));
+    writeNew(turnPath(dir), text);
+    myTurn = text;
     return true;
   } catch {
     return false;
@@ -340,29 +350,28 @@ function takeTurn(dir) {
 }
 function otherHasTurn(dir, maxAgeMs) {
   let text;
-  let mtime;
   try {
     text = readFileSync(turnPath(dir), "utf8");
-    mtime = statSync(turnPath(dir)).mtimeMs;
   } catch {
     return false;
   }
-  const pid = Number(text);
+  const pid = Number(text.split(" ")[0]);
   if (pid === process.pid) return false;
-  if (processAlive(pid) && Math.abs(Date.now() - mtime) < maxAgeMs) return true;
+  if (processAlive(pid) && unchangedFor(turnPath(dir), text) < maxAgeMs) return true;
   removeQuietly(turnPath(dir));
   return false;
 }
 function releaseTurn(dir) {
   try {
-    if (readFileSync(turnPath(dir), "utf8") === String(process.pid)) unlinkSync(turnPath(dir));
+    if (myTurn !== null && readFileSync(turnPath(dir), "utf8") === myTurn) unlinkSync(turnPath(dir));
   } catch {
   }
+  myTurn = null;
 }
 function renameRetry(from, to) {
   for (let attempt = 0; ; attempt++) {
     try {
-      renameSync(from, to);
+      io.rename(from, to);
       return;
     } catch (err) {
       if (!TRANSIENT.has(code(err)) || attempt >= RETRY_DELAYS_MS.length) throw err;
@@ -428,7 +437,7 @@ function collect(dir) {
   } catch {
   }
 }
-var SETTINGS, KEEP, STALL_LIMIT, STALL_AGE_MS, RETRY_DELAYS_MS, TRANSIENT, REV_RE, CLAIM_RE, TMP_RE, mirrorPath, revPath, tmpPath, code, isObject, durable, NO_LINK, linkSupport, claimPath, CLAIM_STALE_MS, CLAIM_PID_GRACE_MS, turnPath, MTMP_RE;
+var SETTINGS, KEEP, seen, STALL_LIMIT, STALL_AGE_MS, RETRY_DELAYS_MS, TRANSIENT, REV_RE, CLAIM_RE, TMP_RE, mirrorPath, revPath, tmpPath, code, isObject, durable, io, NO_LINK, linkSupport, claimPath, CLAIM_STALE_MS, CLAIM_PID_GRACE_MS, turnPath, myTurn, MTMP_RE;
 var init_store = __esm({
   "src/store.ts"() {
     "use strict";
@@ -437,6 +446,7 @@ var init_store = __esm({
       TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 }
     };
     KEEP = 4;
+    seen = /* @__PURE__ */ new Map();
     STALL_LIMIT = 64;
     STALL_AGE_MS = 12e4;
     RETRY_DELAYS_MS = [2, 5, 10, 20, 40, 80, 150, 300, 700];
@@ -450,12 +460,14 @@ var init_store = __esm({
     code = (err) => err.code ?? "";
     isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
     durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
+    io = { writeNew, link: linkSync, rename: renameSync };
     NO_LINK = /* @__PURE__ */ new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
     linkSupport = /* @__PURE__ */ new Set();
     claimPath = (dir, n2) => join(dir, `state.r${n2}.claim`);
     CLAIM_STALE_MS = 1e4;
     CLAIM_PID_GRACE_MS = 2e3;
     turnPath = (dir) => join(dir, "state.turn");
+    myTurn = null;
     MTMP_RE = /^state\.m(\d+)-[0-9a-f]{24}\.json$/;
   }
 });
@@ -22079,14 +22091,14 @@ function handleUnrepresentable(schema, ctx, json2, params, message) {
 function process2(schema, ctx, _params = { path: [], schemaPath: [] }) {
   var _a3;
   const def = schema._zod.def;
-  const seen = ctx.seen.get(schema);
-  if (seen) {
-    seen.count++;
+  const seen2 = ctx.seen.get(schema);
+  if (seen2) {
+    seen2.count++;
     const isCycle = _params.schemaPath.includes(schema);
     if (isCycle) {
-      seen.cycle = _params.path;
+      seen2.cycle = _params.path;
     }
-    return seen.schema;
+    return seen2.schema;
   }
   const result = { schema: {}, count: 1, cycle: void 0, path: _params.path };
   ctx.seen.set(schema, result);
@@ -22176,12 +22188,12 @@ function extractDefs(ctx, schema) {
     if (entry[1].schema.$ref) {
       return;
     }
-    const seen = entry[1];
+    const seen2 = entry[1];
     const { ref, defId } = makeURI(entry);
-    seen.def = { ...seen.schema };
+    seen2.def = { ...seen2.schema };
     if (defId)
-      seen.defId = defId;
-    const schema2 = seen.schema;
+      seen2.defId = defId;
+    const schema2 = seen2.schema;
     for (const key in schema2) {
       delete schema2[key];
     }
@@ -22189,16 +22201,16 @@ function extractDefs(ctx, schema) {
   };
   if (ctx.cycles === "throw") {
     for (const entry of ctx.seen.entries()) {
-      const seen = entry[1];
-      if (seen.cycle) {
-        throw new Error(`Cycle detected: #/${seen.cycle?.join("/")}/<root>
+      const seen2 = entry[1];
+      if (seen2.cycle) {
+        throw new Error(`Cycle detected: #/${seen2.cycle?.join("/")}/<root>
 
 Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.`);
       }
     }
   }
   for (const entry of ctx.seen.entries()) {
-    const seen = entry[1];
+    const seen2 = entry[1];
     if (schema === entry[0]) {
       extractToDef(entry);
       continue;
@@ -22215,11 +22227,11 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
       extractToDef(entry);
       continue;
     }
-    if (seen.cycle) {
+    if (seen2.cycle) {
       extractToDef(entry);
       continue;
     }
-    if (seen.count > 1) {
+    if (seen2.count > 1) {
       if (ctx.reused === "ref") {
         extractToDef(entry);
         continue;
@@ -22280,7 +22292,7 @@ function foldObjects(members2) {
         const part = other.properties?.[key] ?? undeclaredConstraint(other);
         if (part === null || part === void 0)
           continue;
-        if (!parts.some((seen) => JSON.stringify(seen) === JSON.stringify(part)))
+        if (!parts.some((seen2) => JSON.stringify(seen2) === JSON.stringify(part)))
           parts.push(part);
       }
       const merged = parts.length === 1 ? parts[0] : foldObjects(parts) ?? { allOf: parts };
@@ -22298,7 +22310,7 @@ function foldObjects(members2) {
     const constraints = [];
     for (const object2 of objects) {
       const constraint = undeclaredConstraint(object2);
-      if (constraint && !constraints.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
+      if (constraint && !constraints.some((seen2) => JSON.stringify(seen2) === JSON.stringify(constraint)))
         constraints.push(constraint);
     }
     if (constraints.length === 1)
@@ -22340,13 +22352,13 @@ function finalize(ctx, schema) {
   if (!root)
     throw new Error("Unprocessed schema. This is a bug in Zod.");
   const flattenRef = (zodSchema) => {
-    const seen = ctx.seen.get(zodSchema);
-    if (seen.ref === null)
+    const seen2 = ctx.seen.get(zodSchema);
+    if (seen2.ref === null)
       return;
-    const schema2 = seen.def ?? seen.schema;
+    const schema2 = seen2.def ?? seen2.schema;
     const _cached = { ...schema2 };
-    const ref = seen.ref;
-    seen.ref = null;
+    const ref = seen2.ref;
+    seen2.ref = null;
     if (ref) {
       flattenRef(ref);
       const refSeen = ctx.seen.get(ref);
@@ -22398,7 +22410,7 @@ function finalize(ctx, schema) {
     ctx.override({
       zodSchema,
       jsonSchema: schema2,
-      path: seen.path ?? []
+      path: seen2.path ?? []
     });
   };
   if (!ctx.external || ctx.sharedEmitDoneFor !== ctx.external) {
@@ -22414,8 +22426,8 @@ function finalize(ctx, schema) {
       rewrite();
     if (ctx.intersections.length) {
       const carriers = /* @__PURE__ */ new Map();
-      for (const seen of ctx.seen.values()) {
-        for (const json2 of [seen.schema, seen.def]) {
+      for (const seen2 of ctx.seen.values()) {
+        for (const json2 of [seen2.schema, seen2.def]) {
           const allOf = json2?.allOf;
           if (!Array.isArray(allOf))
             continue;
@@ -22455,11 +22467,11 @@ function finalize(ctx, schema) {
   const defs = ctx.external?.defs ?? {};
   if (!ctx.external || ctx.sharedEmitDoneFor !== ctx.external) {
     for (const entry of ctx.seen.entries()) {
-      const seen = entry[1];
-      if (seen.def && seen.defId) {
-        if (seen.def.id === seen.defId)
-          delete seen.def.id;
-        assignProp(defs, seen.defId, seen.def);
+      const seen2 = entry[1];
+      if (seen2.def && seen2.defId) {
+        if (seen2.def.id === seen2.defId)
+          delete seen2.def.id;
+        assignProp(defs, seen2.defId, seen2.def);
       }
     }
   }
@@ -22559,9 +22571,9 @@ var init_to_json_schema = __esm({
       extractDefs(ctx, schema);
       return finalize(ctx, schema);
     };
-    createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) => {
+    createStandardJSONSchemaMethod = (schema, io2, processors = {}) => (params) => {
       const { libraryOptions, target } = params ?? {};
-      const ctx = initializeContext({ ...libraryOptions ?? {}, target, io, processors });
+      const ctx = initializeContext({ ...libraryOptions ?? {}, target, io: io2, processors });
       process2(schema, ctx);
       extractDefs(ctx, schema);
       return finalize(ctx, schema);
@@ -22624,8 +22636,8 @@ function rewriteKeyNames(ctx) {
   }
   const rewrites = /* @__PURE__ */ new Map();
   for (const record2 of pendingRecords.get(ctx) ?? []) {
-    const seen = ctx.seen.get(record2);
-    const names = (seen?.def ?? seen?.schema)?.propertyNames;
+    const seen2 = ctx.seen.get(record2);
+    const names = (seen2?.def ?? seen2?.schema)?.propertyNames;
     if (!names || names === true || rewrites.has(names))
       continue;
     const rewritten = stringifyKeyNames(bySchema, names, /* @__PURE__ */ new Set());
@@ -23109,9 +23121,9 @@ var init_json_schema_processors = __esm({
     nullableProcessor = (schema, ctx, json2, params) => {
       const def = schema._zod.def;
       const inner = process2(def.innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
+      const seen2 = ctx.seen.get(schema);
       if (ctx.target === "openapi-3.0") {
-        seen.ref = def.innerType;
+        seen2.ref = def.innerType;
         json2.nullable = true;
       } else {
         json2.anyOf = [inner, { type: "null" }];
@@ -23120,15 +23132,15 @@ var init_json_schema_processors = __esm({
     nonoptionalProcessor = (schema, ctx, _json, params) => {
       const def = schema._zod.def;
       process2(def.innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
-      seen.ref = def.innerType;
+      const seen2 = ctx.seen.get(schema);
+      seen2.ref = def.innerType;
     };
     UNREPRESENTABLE_DEFAULT = /* @__PURE__ */ Symbol();
     defaultProcessor = (schema, ctx, json2, params) => {
       const def = schema._zod.def;
       process2(def.innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
-      seen.ref = def.innerType;
+      const seen2 = ctx.seen.get(schema);
+      seen2.ref = def.innerType;
       const value = serializeDefaultValue(def.defaultValue, schema, ctx, json2, params);
       if (value !== UNREPRESENTABLE_DEFAULT)
         json2.default = value;
@@ -23136,8 +23148,8 @@ var init_json_schema_processors = __esm({
     prefaultProcessor = (schema, ctx, json2, params) => {
       const def = schema._zod.def;
       process2(def.innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
-      seen.ref = def.innerType;
+      const seen2 = ctx.seen.get(schema);
+      seen2.ref = def.innerType;
       if (ctx.io !== "input")
         return;
       const value = serializeDefaultValue(def.defaultValue, schema, ctx, json2, params);
@@ -23147,8 +23159,8 @@ var init_json_schema_processors = __esm({
     catchProcessor = (schema, ctx, json2, params) => {
       const def = schema._zod.def;
       process2(def.innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
-      seen.ref = def.innerType;
+      const seen2 = ctx.seen.get(schema);
+      seen2.ref = def.innerType;
       let catchValue;
       try {
         catchValue = def.catchValue(void 0);
@@ -23163,33 +23175,33 @@ var init_json_schema_processors = __esm({
       const inIsTransform = def.in._zod.traits.has("$ZodTransform");
       const innerType = ctx.io === "input" ? inIsTransform ? def.out : def.in : def.out;
       process2(innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
-      seen.ref = innerType;
+      const seen2 = ctx.seen.get(schema);
+      seen2.ref = innerType;
     };
     readonlyProcessor = (schema, ctx, json2, params) => {
       const def = schema._zod.def;
       process2(def.innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
-      seen.ref = def.innerType;
+      const seen2 = ctx.seen.get(schema);
+      seen2.ref = def.innerType;
       json2.readOnly = true;
     };
     promiseProcessor = (schema, ctx, _json, params) => {
       const def = schema._zod.def;
       process2(def.innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
-      seen.ref = def.innerType;
+      const seen2 = ctx.seen.get(schema);
+      seen2.ref = def.innerType;
     };
     optionalProcessor = (schema, ctx, _json, params) => {
       const def = schema._zod.def;
       process2(def.innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
-      seen.ref = def.innerType;
+      const seen2 = ctx.seen.get(schema);
+      seen2.ref = def.innerType;
     };
     lazyProcessor = (schema, ctx, _json, params) => {
       const innerType = schema._zod.innerType;
       process2(innerType, ctx, params);
-      const seen = ctx.seen.get(schema);
-      seen.ref = innerType;
+      const seen2 = ctx.seen.get(schema);
+      seen2.ref = innerType;
     };
     allProcessors = {
       string: stringProcessor,
@@ -26661,41 +26673,46 @@ function toDoc(state) {
 async function commitLoop(step, save, timeoutMs) {
   const dir = stateDir();
   const deadline = performance.now() + timeoutMs;
-  let myTurn = false;
+  let myTurn2 = false;
   try {
     for (let attempt = 0; ; attempt++) {
-      while (!myTurn && performance.now() < deadline && otherHasTurn(dir, timeoutMs / 4)) await sleep(2);
+      while (!myTurn2 && performance.now() < deadline && otherHasTurn(dir, timeoutMs / 4)) await sleep(2);
       const cur = readCurrent(true);
       pausePoint("read");
       const result = await step(cur.state);
       if (!save(result)) return result;
-      if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) return result;
-      if (performance.now() >= deadline) {
-        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed`);
+      if (commit(dir, cur.base, toDoc(cur.state), cur.foreignText, deadline)) {
+        if (process.env.TIME_MCP_TEST_ROUNDS) roundsLost.push(attempt);
+        return result;
       }
-      if (attempt >= 1 && !myTurn) myTurn = takeTurn(dir);
-      await sleep(Math.random() * Math.min(50, 2 ** attempt));
+      if (performance.now() >= deadline) {
+        throw new BusyError(`Other processes changed the state file ${attempt + 1} times in ${timeoutMs} ms; nothing was changed, and the call is safe to repeat`);
+      }
+      if (!myTurn2) myTurn2 = takeTurn(dir);
+      await sleep(Math.random() * Math.min(100, 4 * 2 ** attempt));
     }
   } finally {
-    if (myTurn) releaseTurn(dir);
+    if (myTurn2) releaseTurn(dir);
   }
 }
 async function withState(fn, opts = {}) {
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
-  const next = queue.then(
-    () => commitLoop(
-      (s2) => {
-        pruneFinished(s2, Date.now());
-        return inStep.run(true, () => fn(s2));
-      },
-      (result) => !opts.saveIf || opts.saveIf(result),
-      opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS")
-    )
+  const run = () => commitLoop(
+    (s2) => {
+      pruneFinished(s2, Date.now());
+      return inStep.run(true, () => fn(s2));
+    },
+    (result) => !opts.saveIf || opts.saveIf(result),
+    opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS")
   );
+  const next = queue.then(() => run().catch((err) => {
+    if (err instanceof BusyError) return run();
+    throw err;
+  }));
   queue = next.catch(() => void 0);
   return next;
 }
-var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, sleep, isPlainObject2, FORMAT, BusyError, queue, inStep;
+var Timestamp, TimerRecordSchema, StopwatchRecordSchema, AlarmRecordSchema, KINDS, ID_RE, unparsedOf, SCHEMAS, sleep, isPlainObject2, FORMAT, roundsLost, BusyError, queue, inStep;
 var init_state = __esm({
   "src/state.ts"() {
     "use strict";
@@ -26733,6 +26750,7 @@ var init_state = __esm({
     sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     isPlainObject2 = (v) => !!v && typeof v === "object" && !Array.isArray(v);
     FORMAT = 1;
+    roundsLost = [];
     BusyError = class extends Error {
     };
     queue = Promise.resolve();

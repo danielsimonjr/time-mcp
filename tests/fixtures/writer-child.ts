@@ -1,12 +1,19 @@
 // Child process for the multi-process tests (not a test file itself).
 // Usage: bun tests/fixtures/writer-child.ts <tag> <count>
 // Adds <count> timers through withState. TIME_MCP_STATE_DIR comes from the parent.
-import { withState } from "../../src/state.ts";
+import { roundsLost, withState } from "../../src/state.ts";
 
 // TIME_MCP_TEST_CLOCK_STEP=1: the wall clock steps one hour forward and back every 10 ms.
 if (process.env.TIME_MCP_TEST_CLOCK_STEP === "1") {
   const real = Date.now.bind(Date);
   Date.now = () => real() + (Math.floor(real() / 10) % 2 ? 3_600_000 : -3_600_000);
+}
+
+// TIME_MCP_TEST_CLOCK_OFFSET_MS=<ms>: the wall clock is that far off (forward or back).
+const offset = Number(process.env.TIME_MCP_TEST_CLOCK_OFFSET_MS ?? 0);
+if (offset) {
+  const real = Date.now.bind(Date);
+  Date.now = () => real() + offset;
 }
 
 const tag = process.argv[2];
@@ -43,3 +50,4 @@ if (selfSeen > 0) {
   process.stderr.write(`SELF-SEEN ${tag}: ${selfSeen}\n`);
   process.exit(3);
 }
+process.stderr.write(`ROUNDS ${roundsLost.join(",")}\n`);

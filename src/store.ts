@@ -20,7 +20,7 @@
 import { randomBytes } from "node:crypto";
 import {
   closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
-  renameSync, statSync, unlinkSync, writeSync,
+  renameSync, unlinkSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -49,20 +49,30 @@ export function setting(name: keyof typeof SETTINGS): number {
 
 /** Revisions kept below the highest one. */
 const KEEP = 4;
+// No decision of the store reads the wall clock or a file time. Age is what THIS process has
+// observed on its own monotonic clock: unchangedFor(key, text) is how long the same key has shown
+// the same text since this process first saw it. A clock step changes nothing.
+const seen = new Map<string, { text: string; since: number }>();
+
+function unchangedFor(key: string, text: string): number {
+  const now = performance.now();
+  const s = seen.get(key);
+  if (!s || s.text !== text) {
+    if (seen.size > 1000) seen.clear(); // a bound on memory: forgetting only delays a judgement
+    seen.set(key, { text, since: now });
+    return 0;
+  }
+  return now - s.since;
+}
+
 // Removal stops at a revision whose writer has not finished. A reused process id would stop it
-// for ever, so it stops no longer once STALL_LIMIT revisions lie above AND the writer's temporary
-// file is older than STALL_AGE_MS (twice the longest bound of a change: a live writer past its
-// bound has thrown and removed that file). Neither a burst of changes nor a clock step alone does it.
+// for ever, so it stops no longer once STALL_LIMIT revisions lie above AND this process has seen
+// the writer's temporary file for STALL_AGE_MS (twice the longest bound of a change).
 const STALL_LIMIT = 64;
 const STALL_AGE_MS = 120_000;
 
 function stalled(dir: string, mark: Mark, r: number, top: number): boolean {
-  if (r >= top - STALL_LIMIT) return false;
-  try {
-    return Math.abs(Date.now() - statSync(tmpPath(dir, mark.pid, mark.id)).mtimeMs) > STALL_AGE_MS;
-  } catch {
-    return false;
-  }
+  return r < top - STALL_LIMIT && unchangedFor(tmpPath(dir, mark.pid, mark.id), "tmp") > STALL_AGE_MS;
 }
 /** Rename and read retries for transient Windows errors: total wait about 1.3 s. */
 const RETRY_DELAYS_MS = [2, 5, 10, 20, 40, 80, 150, 300, 700];
@@ -247,6 +257,9 @@ function writeNew(path: string, text: string, flush = false): void {
 /** Each revision is flushed to the disk before it gets its name (about 3 ms); TIME_MCP_FSYNC=0 turns this off. */
 const durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
 
+/** The file operations whose Windows errors the store classifies; tests replace them to force errors. */
+export const io = { writeNew, link: linkSync, rename: renameSync };
+
 // Link errors that mean "this file system has no hard links" (FAT, exFAT, some shares).
 const NO_LINK = new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
 
@@ -285,7 +298,7 @@ function linksHere(dir: string): boolean {
 /** Link `tmp` to revision n. False when the name exists or is busy (on NTFS a name under removal gives EPERM). */
 function claimByLink(tmp: string, name: string): boolean {
   try {
-    linkSync(tmp, name);
+    io.link(tmp, name);
     return true;
   } catch (err) {
     if (code(err) === "EEXIST" || NO_LINK.has(code(err)) || TRANSIENT.has(code(err))) return false;
@@ -300,24 +313,25 @@ function claimByLink(tmp: string, name: string): boolean {
 // whose revision does not exist and whose process is gone is skipped: the
 // writer claims the next number. Revision numbers can therefore have gaps.
 const claimPath = (dir: string, n: number) => join(dir, `state.r${n}.claim`);
-// A claim counts as live while its process runs and it is younger than CLAIM_STALE_MS (a reused
-// process id cannot block a number for ever), or, with no pid yet, younger than CLAIM_PID_GRACE_MS.
-// Judging a live claim dead is safe: its late rename fails the commit test, because the writer
-// that skipped the number holds a claim above it.
+// A claim holds "<pid> <id>". It counts as live while its process runs, unless this process has
+// seen the same claim unchanged for CLAIM_STALE_MS on its own monotonic clock (a reused process id
+// cannot block a number for ever); a claim with no pid yet is live for CLAIM_PID_GRACE_MS of
+// observation. A claim that cannot be read (busy) counts as live: look again later.
+// Judging a live claim dead is safe: the writer that skips it holds a claim above it and looks
+// again (claimByRename), and the claimant's commit test waits for that live claim.
 const CLAIM_STALE_MS = 10_000;
 const CLAIM_PID_GRACE_MS = 2000;
 
 function claimLive(dir: string, n: number): boolean {
   let text: string | null;
-  let age: number;
   try {
     text = readText(claimPath(dir, n));
-    age = Math.abs(Date.now() - statSync(claimPath(dir, n)).mtimeMs);
   } catch {
-    return false;
+    return true;
   }
   if (text === null) return false;
-  const pid = Number(text);
+  const pid = Number(text.split(" ")[0]);
+  const age = unchangedFor(claimPath(dir, n), text);
   return Number.isInteger(pid) && pid > 0 ? processAlive(pid) && age < CLAIM_STALE_MS : age < CLAIM_PID_GRACE_MS;
 }
 
@@ -325,7 +339,7 @@ function claimLive(dir: string, n: number): boolean {
 function claimByRename(dir: string, n: number): number | null {
   for (let m = n; ; m++) {
     try {
-      writeNew(claimPath(dir, m), String(process.pid));
+      io.writeNew(claimPath(dir, m), `${process.pid} ${randomBytes(6).toString("hex")}`);
       // Holding claim m, look again at each skipped number: a writer may have taken one
       // after it looked dead. Any later commit below m now sees this live claim above it and
       // waits for it (the commit test), so one look after the claim closes the race.
@@ -335,6 +349,8 @@ function claimByRename(dir: string, n: number): number | null {
       removeQuietly(claimPath(dir, m));
       return null;
     } catch (err) {
+      // EPERM, EACCES, EBUSY: the name is under removal or held: busy, the caller looks again.
+      if (TRANSIENT.has(code(err))) return null;
       if (code(err) !== "EEXIST") throw err;
     }
     if (existsSync(revPath(dir, m)) || claimLive(dir, m)) return null;
@@ -400,8 +416,12 @@ export function commit(dir: string, base: { n: number; id: string } | null, body
       pausePoint("claimed");
       if (links) taken = claimByLink(copy ?? tmp, revPath(dir, n));
       else if (copy) {
-        renameRetry(copy, revPath(dir, n));
-        taken = true;
+        try {
+          renameRetry(copy, revPath(dir, n));
+          taken = true;
+        } catch (err) {
+          if (!TRANSIENT.has(code(err))) throw err; // busy past the retries: nothing changed, look again
+        }
       }
     } finally {
       if (copy) removeQuietly(copy);
@@ -421,35 +441,36 @@ export function commit(dir: string, base: { n: number; id: string } | null, body
 }
 // The turn: a hint for fairness only. A writer that lost twice creates
 // `state.turn` (exclusive create) with its pid; other writers wait while the
-// turn belongs to a live process and is younger than `maxAgeMs`. The link
-// alone decides which writer commits, so no race on this file (a removal and
-// a create at the same time, a wrong age after a clock step) can lose a change:
+// turn belongs to a live process and this process has not seen the same turn
+// for `maxAgeMs` (its own monotonic clock; no file time). The claim alone
+// decides which writer commits, so no race on this file can lose a change:
 // at worst a writer waits or retries.
 const turnPath = (dir: string) => join(dir, "state.turn");
+let myTurn: string | null = null;
 
 /** True when this process now holds the turn. */
 export function takeTurn(dir: string): boolean {
+  const text = `${process.pid} ${randomBytes(6).toString("hex")}`;
   try {
-    writeNew(turnPath(dir), String(process.pid));
+    writeNew(turnPath(dir), text);
+    myTurn = text;
     return true;
   } catch {
     return false;
   }
 }
 
-/** True when another live process holds a turn younger than maxAgeMs. A dead or old turn is removed. */
+/** True when another live process holds a turn seen for less than maxAgeMs. A dead or old turn is removed. */
 export function otherHasTurn(dir: string, maxAgeMs: number): boolean {
-  let text: string | null;
-  let mtime: number;
+  let text: string;
   try {
     text = readFileSync(turnPath(dir), "utf8");
-    mtime = statSync(turnPath(dir)).mtimeMs;
   } catch {
     return false;
   }
-  const pid = Number(text);
+  const pid = Number(text.split(" ")[0]);
   if (pid === process.pid) return false;
-  if (processAlive(pid) && Math.abs(Date.now() - mtime) < maxAgeMs) return true;
+  if (processAlive(pid) && unchangedFor(turnPath(dir), text) < maxAgeMs) return true;
   removeQuietly(turnPath(dir));
   return false;
 }
@@ -457,15 +478,16 @@ export function otherHasTurn(dir: string, maxAgeMs: number): boolean {
 /** Give the turn back, if this process holds it. */
 export function releaseTurn(dir: string): void {
   try {
-    if (readFileSync(turnPath(dir), "utf8") === String(process.pid)) unlinkSync(turnPath(dir));
+    if (myTurn !== null && readFileSync(turnPath(dir), "utf8") === myTurn) unlinkSync(turnPath(dir));
   } catch { /* gone already */ }
+  myTurn = null;
 }
 
 /** Rename with retries for a target that another process has open (Windows). */
 function renameRetry(from: string, to: string): void {
   for (let attempt = 0; ; attempt++) {
     try {
-      renameSync(from, to);
+      io.rename(from, to);
       return;
     } catch (err) {
       if (!TRANSIENT.has(code(err)) || attempt >= RETRY_DELAYS_MS.length) throw err;
