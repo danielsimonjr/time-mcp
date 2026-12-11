@@ -5,7 +5,7 @@ import { CASES } from "./fixtures/tz-cases.ts";
 
 // bun test runs in UTC, so the process time zone is varied in child processes.
 const CHILD = resolve(import.meta.dir, "fixtures", "tz-cases.ts");
-const ZONES = ["UTC", "Asia/Tokyo", "America/Chicago", "Asia/Kolkata"];
+const ZONES = ["UTC", "Asia/Tokyo", "America/Chicago", "Asia/Kolkata", "America/Los_Angeles", "America/St_Johns", "Pacific/Chatham"];
 const expected = CASES.map((c) => c[3]);
 
 describe("D1: alarm times do not depend on the process time zone", () => {

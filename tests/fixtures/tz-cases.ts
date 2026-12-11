@@ -20,6 +20,9 @@ export const CASES: Array<[string, string | undefined, string, string]> = [
   ["5pm tomorrow", "Asia/Kolkata", NOW, "2026-12-12T11:30:00.000Z"],
   ["5pm tomorrow", "America/New_York", NOW_BEFORE_DST, "2027-03-14T21:00:00.000Z"],
   ["tomorrow at 09:00", "Asia/Tokyo", NOW, "2026-12-12T00:00:00.000Z"],
+  ["in 2 hours", "Australia/Lord_Howe", "2026-03-07T15:00:00.000Z", "2026-03-07T17:00:00.000Z"],
+  ["in 1 hour 30 minutes", "Pacific/Chatham", "2026-03-07T15:00:00.000Z", "2026-03-07T16:30:00.000Z"],
+  ["in 3 days", "America/New_York", NOW_BEFORE_DST, "2027-03-16T12:00:00.000Z"],
 ];
 
 export function runCases(): string[] {

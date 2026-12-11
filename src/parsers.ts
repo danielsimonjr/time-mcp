@@ -39,6 +39,37 @@ export function parseDuration(s: string): number {
   return total;
 }
 
+const WORD_UNITS: ReadonlyArray<[RegExp, number]> = [
+  [/^(?:d|days?)$/i, 86400],
+  [/^(?:h|hrs?|hours?)$/i, 3600],
+  [/^(?:m|mins?|minutes?)$/i, 60],
+  [/^(?:s|secs?|seconds?)$/i, 1],
+];
+const WORD_PART_RE = /(\d+)\s*([a-z]+)\s*(?:,|and)?\s*/giy;
+
+/**
+ * Seconds of a duration in words ("2 hours", "1 hour 30 minutes", "3 days"),
+ * or null when the text is not one. A day is 86400 seconds.
+ */
+function parseWordDuration(s: string): number | null {
+  const text = s.trim();
+  WORD_PART_RE.lastIndex = 0;
+  let total = 0;
+  let parts = 0;
+  let m: RegExpExecArray | null;
+  while (WORD_PART_RE.lastIndex < text.length && (m = WORD_PART_RE.exec(text))) {
+    const unit = WORD_UNITS.find(([re]) => re.test(m?.[2] ?? ""));
+    if (!unit) return null;
+    total += Number(m[1]) * unit[1];
+    parts++;
+  }
+  if (parts === 0 || WORD_PART_RE.lastIndex < text.length) return null;
+  if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
+    throw new DurationRangeError(`Duration '${text}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
+  }
+  return total;
+}
+
 function strictParse(s: string, zone: string, now: DateTime): DateTime | null {
   const iso = ISO_RE.exec(s);
   if (iso) {
@@ -53,12 +84,16 @@ function strictParse(s: string, zone: string, now: DateTime): DateTime | null {
   }
   const rel = RELATIVE_IN_RE.exec(s);
   if (rel) {
+    // A relative time is counted from the current instant, never from wall-clock fields.
+    let seconds: number | null;
     try {
-      return now.setZone(zone).plus({ seconds: parseDuration(rel[1]) });
+      seconds = parseDuration(rel[1]);
     } catch (err) {
       if (err instanceof DurationRangeError) throw err;
-      return null; // not a compact duration; the natural-language parser may read it
+      seconds = parseWordDuration(rel[1]);
     }
+    if (seconds !== null) return now.setZone(zone).plus({ seconds });
+    // Otherwise the natural-language parser may read it.
   }
   const day = TODAY_AT_RE.exec(s) ? 0 : TOMORROW_AT_RE.exec(s) ? 1 : -1;
   if (day >= 0) {
