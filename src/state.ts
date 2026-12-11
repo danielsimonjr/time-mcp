@@ -271,7 +271,7 @@ function finishedAt(kind: Kind, r: Record<string, unknown>): string | null {
 }
 
 /** Remove valid finished records older than the retention period. Kept malformed records stay. */
-function pruneFinished(state: State, now: number): void {
+export function pruneFinished(state: State, now: number): void {
   const limit = now - retentionSettings().retentionDays * 86_400_000;
   for (const kind of KINDS) {
     const map = state[kind] as Record<string, Record<string, unknown>>;

@@ -25484,9 +25484,9 @@ async function underGuard(lockPath, staleMs, deadline, fn) {
     if (info && Math.abs(Date.now() - info.at) > staleMs) {
       try {
         unlinkSync(guard);
+        continue;
       } catch {
       }
-      continue;
     }
     if (Date.now() >= deadline) return void 0;
     await pause();
@@ -25849,7 +25849,9 @@ async function main() {
   }
   let lines;
   try {
-    if (collectNotifications(await loadState(), DateTime.utc()).lines.length === 0) return 0;
+    const peek = await loadState();
+    pruneFinished(peek, Date.now());
+    if (collectNotifications(peek, DateTime.utc()).lines.length === 0) return 0;
     lines = await withState(
       (s2) => collectNotifications(s2, DateTime.utc()).lines,
       { saveIf: (found) => found.length > 0 }

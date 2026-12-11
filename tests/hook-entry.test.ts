@@ -52,4 +52,15 @@ describe("D12: the hook runs when started through a symlink", () => {
     expect(r.status).toBe(0);
     expect(JSON.parse(r.stdout).hookSpecificOutput.additionalContext).toContain("(tea00001) expired");
   });
+
+  it("takes no lock for a due record older than the retention period", () => {
+    const old = { label: "old", started_at: "2020-01-01T00:00:00.000Z", expires_at: "2020-01-01T00:05:00.000Z", cancelled_at: null };
+    writeFileSync(join(tmp, "state.json"), JSON.stringify({ timers: { old00001: old }, stopwatches: {}, alarms: {} }));
+    // A live lock: a hook that tries to take it waits for the full wait limit.
+    writeFileSync(join(tmp, "state.json.lock"), JSON.stringify({ pid: process.pid, token: "live", at: Date.now() }));
+    const t0 = Date.now();
+    const r = runHook(BUNDLE);
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(r.stdout).toBe("");
+  });
 });

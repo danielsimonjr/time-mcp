@@ -2,7 +2,7 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { DateTime } from "luxon";
-import { loadState, withState } from "./state.js";
+import { loadState, pruneFinished, withState } from "./state.js";
 import { printable } from "./text.js";
 import type { State } from "./state.js";
 
@@ -82,7 +82,11 @@ async function main(): Promise<number> {
   let lines: string[];
   try {
     // A read-only look first: with nothing due, the hook takes no lock and writes nothing.
-    if (collectNotifications(await loadState(), DateTime.utc()).lines.length === 0) return 0;
+    // The look applies the same retention rule as the locked step, so a record
+    // that the step would remove does not make the hook take the lock.
+    const peek = await loadState();
+    pruneFinished(peek, Date.now());
+    if (collectNotifications(peek, DateTime.utc()).lines.length === 0) return 0;
     lines = await withState(
       (s) => collectNotifications(s, DateTime.utc()).lines,
       { saveIf: (found) => found.length > 0 },

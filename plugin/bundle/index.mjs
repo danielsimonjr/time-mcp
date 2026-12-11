@@ -40143,9 +40143,9 @@ async function underGuard(lockPath, staleMs, deadline, fn) {
     if (info && Math.abs(Date.now() - info.at) > staleMs) {
       try {
         unlinkSync(guard);
+        continue;
       } catch {
       }
-      continue;
     }
     if (Date.now() >= deadline) return void 0;
     await pause();
@@ -43389,6 +43389,7 @@ function convertTime(sourceTz, time3, targetTz) {
 var DURATION_RE = /^\s*(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?\s*$/;
 var BARE_NUMBER_RE = /^\s*\d+\s*$/;
 var RELATIVE_IN_RE = /^\s*in\s+(.+?)\s*$/i;
+var RELATIVE_FROM_NOW_RE = /^\s*(.+?)\s+(?:from\s+now|later)\s*$/i;
 var TODAY_AT_RE = /^\s*today\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
 var TOMORROW_AT_RE = /^\s*tomorrow\s+at\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*$/i;
 var ISO_RE = /^\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?([Zz]|[+-]\d{2}:?\d{2})?\s*$/;
@@ -43417,12 +43418,44 @@ function parseDuration2(s2) {
   return total;
 }
 var WORD_UNITS = [
+  [/^(?:w|wks?|weeks?)$/i, 7 * 86400],
   [/^(?:d|days?)$/i, 86400],
   [/^(?:h|hrs?|hours?)$/i, 3600],
   [/^(?:m|mins?|minutes?)$/i, 60],
   [/^(?:s|secs?|seconds?)$/i, 1]
 ];
-var WORD_PART_RE = /(\d+)\s*([a-z]+)\s*(?:,|and)?\s*/giy;
+var NUMBER_WORDS = [
+  "zero",
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+  "eleven",
+  "twelve",
+  "thirteen",
+  "fourteen",
+  "fifteen",
+  "sixteen",
+  "seventeen",
+  "eighteen",
+  "nineteen",
+  "twenty"
+];
+var WORD_PART_RE = /(half\s+an?|\d+(?:\.\d+)?|[a-z]+)\s*([a-z]+)\s*(?:,|and)?\s*/giy;
+function amount(word) {
+  const w = word.toLowerCase().replace(/\s+/g, " ");
+  if (/^\d/.test(w)) return Number(w);
+  if (w === "a" || w === "an") return 1;
+  if (w === "half a" || w === "half an") return 0.5;
+  const i = NUMBER_WORDS.indexOf(w);
+  return i >= 0 ? i : null;
+}
 function parseWordDuration(s2) {
   const text = s2.trim();
   WORD_PART_RE.lastIndex = 0;
@@ -43431,11 +43464,13 @@ function parseWordDuration(s2) {
   let m;
   while (WORD_PART_RE.lastIndex < text.length && (m = WORD_PART_RE.exec(text))) {
     const unit = WORD_UNITS.find(([re]) => re.test(m?.[2] ?? ""));
-    if (!unit) return null;
-    total += Number(m[1]) * unit[1];
+    const n2 = amount(m[1]);
+    if (!unit || n2 === null) return null;
+    total += n2 * unit[1];
     parts++;
   }
   if (parts === 0 || WORD_PART_RE.lastIndex < text.length) return null;
+  total = Math.round(total);
   if (!Number.isSafeInteger(total) || total > MAX_DURATION_SECONDS) {
     throw new DurationRangeError(`Duration '${text}' is too large; the maximum is ${MAX_DURATION_DAYS}d`);
   }
@@ -43452,7 +43487,7 @@ function strictParse(s2, zone, now3) {
     if (!dt.isValid) throw new Error(`Invalid date or time: '${s2.trim()}'`);
     return dt;
   }
-  const rel = RELATIVE_IN_RE.exec(s2);
+  const rel = RELATIVE_IN_RE.exec(s2) ?? RELATIVE_FROM_NOW_RE.exec(s2);
   if (rel) {
     let seconds;
     try {
