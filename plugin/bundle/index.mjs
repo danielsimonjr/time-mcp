@@ -40045,6 +40045,48 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes as randomBytes2 } from "node:crypto";
 import { renameSync as renameSync2 } from "node:fs";
 
+// src/text.ts
+var PICTOGRAPH = String.raw`\p{Extended_Pictographic}`;
+var FORBIDDEN = String.raw`\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}`;
+var UNSAFE_RE = new RegExp(
+  [
+    String.raw`(?<!${PICTOGRAPH}[\u{FE0F}\u{1F3FB}-\u{1F3FF}]*)\u{200D}`,
+    // a joiner that does not follow a pictograph
+    String.raw`\u{200D}(?!${PICTOGRAPH})`,
+    // a joiner that does not precede one
+    String.raw`(?<!${PICTOGRAPH}|[0-9#*])\u{FE0F}`,
+    // a presentation selector after nothing that it can follow
+    String.raw`(?<=[0-9#*])\u{FE0F}(?!\u{20E3})`,
+    // after 0-9, # or *, without the keycap
+    String.raw`(?![\u{200D}\u{FE0F}])[${FORBIDDEN}]`
+    // every other code point of the set
+  ].join("|"),
+  "gu"
+);
+var MAX_LABEL_LENGTH = 200;
+function sanitizeText(s2) {
+  return s2.replace(UNSAFE_RE, " ");
+}
+function acceptLabel(label) {
+  if (label === void 0) return null;
+  if ([...label].length > MAX_LABEL_LENGTH) {
+    throw new Error(`The label is too long; the maximum is ${MAX_LABEL_LENGTH} characters`);
+  }
+  return printable(label);
+}
+function printable(s2) {
+  const head = [];
+  for (const ch of s2) {
+    head.push(ch);
+    if (head.length > MAX_LABEL_LENGTH) break;
+  }
+  const clean = [...sanitizeText(head.join(""))];
+  return head.length > MAX_LABEL_LENGTH ? `${clean.slice(0, MAX_LABEL_LENGTH).join("")}...` : clean.join("");
+}
+function printableLabel(label) {
+  return label === null ? null : printable(label);
+}
+
 // src/settings.ts
 var SETTINGS = {
   // How long a change tries again when other writers win, in ms.
@@ -40072,7 +40114,7 @@ function setting(name) {
   if (!(n2 > 0)) {
     if (!warned.has(`${name}=${raw}`)) {
       warned.add(`${name}=${raw}`);
-      process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number; using ${range.def}
+      process.stderr.write(`time-mcp: ${name}='${printable(raw)}' is not a positive number; using ${range.def}
 `);
     }
     return range.def;
@@ -40082,74 +40124,6 @@ function setting(name) {
 }
 function retentionSettings() {
   return { retentionDays: setting("TIME_MCP_RETENTION_DAYS"), maxRecords: setting("TIME_MCP_MAX_RECORDS") };
-}
-
-// src/text.ts
-var UNSAFE_CODES = [
-  [0, 31],
-  // C0 controls, including \n and \r
-  [127, 159],
-  // DEL and C1 controls
-  [1564, 1564],
-  // Arabic letter mark
-  [8203, 8204],
-  // zero-width space and non-joiner
-  [8206, 8207],
-  // left-to-right and right-to-left marks
-  [8232, 8233],
-  // line and paragraph separators
-  [8234, 8238],
-  // bidi embedding and override
-  [8288, 8292],
-  // word joiner and invisible operators
-  [8294, 8297],
-  // bidi isolates
-  [65279, 65279],
-  // zero-width no-break space (byte order mark)
-  [173, 173],
-  // soft hyphen
-  [847, 847],
-  // combining grapheme joiner
-  [4447, 4448],
-  // Hangul fillers
-  [6068, 6069],
-  // Khmer inherent vowels
-  [6155, 6159],
-  // Mongolian free variation selectors and vowel separator
-  [12644, 12644],
-  // Hangul filler
-  [65024, 65038],
-  // variation selectors (FE0F, emoji presentation, stays)
-  [65440, 65440],
-  // halfwidth Hangul filler
-  [65529, 65531],
-  // interlinear annotation controls
-  [917504, 917631],
-  // tag characters: invisible text that a model can read
-  [917760, 917999]
-  // variation selectors supplement
-];
-var UNSAFE_RE = new RegExp(
-  `[${UNSAFE_CODES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join("")}]`,
-  "gu"
-);
-var MAX_LABEL_LENGTH = 200;
-function sanitizeText(s2) {
-  return s2.replace(UNSAFE_RE, " ");
-}
-function acceptLabel(label) {
-  if (label === void 0) return null;
-  if ([...label].length > MAX_LABEL_LENGTH) {
-    throw new Error(`The label is too long; the maximum is ${MAX_LABEL_LENGTH} characters`);
-  }
-  return printable(label);
-}
-function printable(s2) {
-  const chars = [...sanitizeText(s2)];
-  return chars.length > MAX_LABEL_LENGTH ? `${chars.slice(0, MAX_LABEL_LENGTH).join("")}...` : chars.join("");
-}
-function printableLabel(label) {
-  return label === null ? null : printable(label);
 }
 
 // src/test-switch.ts
@@ -40285,10 +40259,17 @@ function parseDoc(text) {
     return null;
   }
 }
-function headOf(text, n2) {
-  const doc = parseDoc(text);
+function headOf(text, n2, doc = parseDoc(text)) {
   const mark = markOf(doc);
   return doc && mark && mark.n === n2 ? { n: n2, id: mark.id, doc, text } : null;
+}
+var FORMAT = 1;
+function refuseNewerFormat(dir, doc) {
+  if (!isObject2(doc) || !Object.hasOwn(doc, "format")) return;
+  const format = doc.format;
+  if (typeof format === "number" && format <= FORMAT) return;
+  const shown = typeof format === "number" ? String(format) : JSON.stringify(format) ?? String(format);
+  throw new Error(`The state in ${dir} has format ${printable(shown)}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
 }
 function readHead(dir, repair = false) {
   for (let pass = 0; ; pass++) {
@@ -40302,7 +40283,9 @@ function readHead(dir, repair = false) {
         gone = true;
         break;
       }
-      head = headOf(text, revs[i]);
+      const doc = parseDoc(text);
+      refuseNewerFormat(dir, doc);
+      head = headOf(text, revs[i], doc);
       if (head) break;
       damaged.push(revs[i]);
     }
@@ -40669,11 +40652,9 @@ async function viewState() {
   pruneFinished(state, Date.now());
   return state;
 }
-var FORMAT = 1;
 function readCurrent(recoverCorrupt) {
   const dir = stateDir();
   const head = readHead(dir, recoverCorrupt);
-  if (head) refuseNewerFormat(head.doc);
   const raw = readText(stateFile());
   const foreign = raw !== null && !(head && (raw === head.text || markOf(parseLoose(raw))));
   const foreignDoc = foreign ? parseFile(raw, recoverCorrupt) : null;
@@ -40692,12 +40673,6 @@ function parseLoose(raw) {
     return null;
   }
 }
-function refuseNewerFormat(doc) {
-  const format = isPlainObject3(doc) ? doc.format : void 0;
-  if (typeof format === "number" && format > FORMAT) {
-    throw new Error(`The state in ${stateDir()} has format ${format}, newer than this version reads (${FORMAT}); update time-mcp. Nothing was changed`);
-  }
-}
 function mergeInto(into, from) {
   for (const kind of KINDS) {
     const target = into[kind];
@@ -40707,7 +40682,9 @@ function mergeInto(into, from) {
         target[id] = rec;
         continue;
       }
-      for (const [k, v] of Object.entries(rec)) if (have[k] == null && v != null) have[k] = v;
+      for (const [k, v] of Object.entries(rec)) {
+        if (v != null && (!Object.hasOwn(have, k) || have[k] == null)) Object.defineProperty(have, k, { value: v, enumerable: true, writable: true, configurable: true });
+      }
     }
     const keptFrom = unparsedOf.get(from)?.records[kind];
     const keptInto = unparsedOf.get(into)?.records[kind];
@@ -40723,10 +40700,10 @@ function parseFile(raw, recoverCorrupt) {
   try {
     parsed = JSON.parse(raw.charCodeAt(0) === 65279 ? raw.slice(1) : raw);
   } catch (err) {
-    why = err.message;
+    why = printable(err.message);
   }
   if (why === null) {
-    refuseNewerFormat(parsed);
+    refuseNewerFormat(stateDir(), parsed);
     why = wrongShape(parsed);
   }
   if (why === null) return parsed;
@@ -40812,11 +40789,15 @@ function toDoc(state) {
 var roundsLost = [];
 var TURN_AFTER = Number(testSwitch("TIME_MCP_TEST_TURN_AFTER")) || 3;
 var TURN_LEASE_MS = Number(testSwitch("TIME_MCP_TEST_TURN_LEASE_MS")) || 250;
+var BACKOFF_SHARE = 8;
 var BusyError = class extends Error {
 };
 async function commitLoop(step, save, deadline, timeoutMs) {
   const dir = stateDir();
   let myTurn2 = false;
+  if (performance.now() >= deadline) {
+    throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (the call waited for other changes of this process); nothing was changed, and the call is safe to repeat`);
+  }
   try {
     for (let attempt = 0; ; attempt++) {
       while (!myTurn2 && performance.now() < deadline && otherHasTurn(dir, TURN_LEASE_MS)) await sleep2(2);
@@ -40833,7 +40814,7 @@ async function commitLoop(step, save, deadline, timeoutMs) {
         throw new BusyError(`The state file could not be changed within ${timeoutMs} ms (${attempt + 1} attempts: other processes changed it first, or the disk is slow); nothing was changed, and the call is safe to repeat`);
       }
       if (!myTurn2 && attempt + 1 >= TURN_AFTER) myTurn2 = takeTurn(dir);
-      await sleep2(Math.min(Math.random() * Math.min(100, 4 * 2 ** attempt), Math.max(0, deadline - performance.now())));
+      await sleep2(Math.min(Math.random() * Math.min(100, 4 * 2 ** attempt), Math.max(0, deadline - performance.now()) / BACKOFF_SHARE));
     }
   } finally {
     if (myTurn2) releaseTurn(dir);
@@ -40843,18 +40824,17 @@ var queue = Promise.resolve();
 var inStep = new AsyncLocalStorage();
 async function withState(fn, opts = {}) {
   if (inStep.getStore()) throw new Error("withState was called from inside withState (nested); nothing was changed");
-  const run = () => {
-    const timeoutMs = opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS");
-    return commitLoop(
-      (s2) => {
-        pruneFinished(s2, Date.now());
-        return inStep.run(true, () => fn(s2));
-      },
-      (result) => !opts.saveIf || opts.saveIf(result),
-      performance.now() + timeoutMs,
-      timeoutMs
-    );
-  };
+  const timeoutMs = opts.timeoutMs ?? setting("TIME_MCP_LOCK_TIMEOUT_MS");
+  const deadline = performance.now() + timeoutMs;
+  const run = () => commitLoop(
+    (s2) => {
+      pruneFinished(s2, Date.now());
+      return inStep.run(true, () => fn(s2));
+    },
+    (result) => !opts.saveIf || opts.saveIf(result),
+    deadline,
+    timeoutMs
+  );
   const next = queue.then(run);
   queue = next.catch(() => void 0);
   return next;
@@ -44418,6 +44398,24 @@ var PKG_VERSION = (() => {
 })();
 
 // src/server.ts
+function cleanErrorResult(result) {
+  const r = result;
+  if (!r?.isError || !Array.isArray(r.content)) return result;
+  return { ...r, content: r.content.map((c) => c.type === "text" && typeof c.text === "string" ? { ...c, text: sanitizeText(c.text) } : c) };
+}
+function cleanProtocolErrors(server) {
+  const handlers = server.server._requestHandlers;
+  const sdkCall = handlers?.get("tools/call");
+  if (!handlers || !sdkCall) return;
+  const names = new Set(TOOLS.map((t) => t.name));
+  handlers.set("tools/call", async (request, ctx) => {
+    const name = request?.params?.name;
+    if (typeof name !== "string" || !names.has(name)) {
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, `Tool ${printable(String(name))} not found`);
+    }
+    return cleanErrorResult(await sdkCall(request, ctx));
+  });
+}
 function buildServer() {
   const server = new McpServer(
     { name: "time-mcp", version: PKG_VERSION },
@@ -44443,7 +44441,7 @@ function buildServer() {
           const text = await handler(args ?? {});
           return { content: [{ type: "text", text }] };
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = sanitizeText(err instanceof Error ? err.message : String(err));
           process.stderr.write(`time-mcp: handler '${tool.name}' threw: ${msg}
 `);
           return {
@@ -44454,13 +44452,15 @@ function buildServer() {
       }
     );
   }
+  cleanProtocolErrors(server);
   return server;
 }
 
 // src/index.ts
 serveStdio(buildServer, {
-  onerror: (err) => process.stderr.write(`time-mcp: stdio error: ${err.message}
+  onerror: (err) => process.stderr.write(`time-mcp: stdio error: ${printable(err.message)}
 `)
+  // can quote a line from the client
 });
 process.stderr.write(
   `time-mcp: serving on stdio (MCP ${LATEST_PROTOCOL_VERSION} + legacy)
