@@ -90,8 +90,7 @@ describe("commit by revision", () => {
     expect(Object.keys(readHead(tmp)?.doc.timers ?? {})).toEqual(["r9"]);
   });
 
-  it("without hard links (TIME_MCP_TEST_NO_LINK) the exclusive-create fallback commits and refuses a taken number", () => {
-    process.env.TIME_MCP_TEST_NO_LINK = "1";
+  it("a number whose revision exists is refused to a second writer", () => {
     try {
       const doc = { timers: { fall0001: timer }, stopwatches: {}, alarms: {} };
       const far = performance.now() + 1000;
@@ -99,7 +98,6 @@ describe("commit by revision", () => {
       expect(commit(tmp, null, doc, null, far)).toBe(false);
       expect(readHead(tmp)?.n).toBe(1);
     } finally {
-      delete process.env.TIME_MCP_TEST_NO_LINK;
     }
   });
 

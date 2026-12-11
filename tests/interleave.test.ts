@@ -52,21 +52,18 @@ const ids = async () => Object.keys((await loadState()).timers).sort();
 // Seeded state: a change from before both writers.
 const seed = () => withState((s) => { s.timers.seed0001 = timer; });
 
-for (const noLink of [false, true]) {
-// "claimed": the fallback holds the number's claim and has not renamed its file yet.
-const POINTS = noLink ? ["read", "temp", "claimed", "linked", "committed"] : ["read", "temp", "linked", "committed"];
-const path = noLink ? " (no hard links)" : "";
-const setPath = () => {
-  if (noLink) process.env.TIME_MCP_TEST_NO_LINK = "1";
-  else delete process.env.TIME_MCP_TEST_NO_LINK;
-};
+{
+// "claimed": the writer holds the number's claim and has not renamed its copy yet.
+const POINTS = ["read", "temp", "claimed", "renamed", "committed"];
+const path = "";
+const setPath = () => undefined;
 
 describe(`no partial revision is ever visible${path}`, () => {
   beforeEach(setPath);
-  afterEach(() => { delete process.env.TIME_MCP_TEST_NO_LINK; });
+
   it("while A holds its number and has not finished, no name of a revision above the seed exists", async () => {
     await seed();
-    const a = startA(noLink ? "claimed" : "temp");
+    const a = startA("claimed");
     await waitFor(`${a.flag}.at`);
     expect(readdirSync(tmp).filter((f) => /^state\.r\d+\.json$/.test(f))).toEqual(["state.r1.json"]);
     writeFileSync(`${a.flag}.go`, "");
@@ -77,7 +74,7 @@ describe(`no partial revision is ever visible${path}`, () => {
 
 describe(`a paused writer never overwrites a change made during its pause${path}`, () => {
   beforeEach(setPath);
-  afterEach(() => { delete process.env.TIME_MCP_TEST_NO_LINK; });
+
   for (const point of POINTS) {
     it(`A pauses after "${point}", B writes, A resumes: both changes stay`, async () => {
       await seed();
@@ -96,10 +93,10 @@ describe(`a paused writer never overwrites a change made during its pause${path}
 
 describe(`a writer killed at any point blocks nobody and loses nothing committed${path}`, () => {
   beforeEach(setPath);
-  afterEach(() => { delete process.env.TIME_MCP_TEST_NO_LINK; });
+
   for (const point of POINTS) {
     // After the link, A's revision is committed and must survive; before it, A changed nothing.
-    const committed = point === "linked" || point === "committed";
+    const committed = point === "renamed" || point === "committed";
     it(`A killed after "${point}": the next writer succeeds at once`, async () => {
       await seed();
       const a = startA(point);
@@ -123,7 +120,7 @@ describe(`a writer killed at any point blocks nobody and loses nothing committed
 describe("writers whose wall clocks differ by two hours", () => {
   const H2 = String(2 * 3_600_000);
   for (const [aOff, bOff] of [[`-${H2}`, H2], [H2, `-${H2}`]]) {
-    for (const bPoint of ["skipped", "claimed", "linked"]) {
+    for (const bPoint of ["temp", "skipped", "claimed", "renamed", "removal"]) {
       it(`A (clock ${Number(aOff) > 0 ? "+" : "-"}2 h) holds number 2; B (clock ${Number(bOff) > 0 ? "+" : "-"}2 h) pauses after "${bPoint}": both changes stay`, async () => {
         await seed();
         const a = startA("claimed", { TIME_MCP_TEST_CLOCK_OFFSET_MS: aOff });
@@ -140,6 +137,23 @@ describe("writers whose wall clocks differ by two hours", () => {
       }, LIMIT_MS * 2);
     }
   }
+
+  it("both clocks step an hour forward and back every 10 ms DURING the pauses: both changes stay", async () => {
+    await seed();
+    const step = { TIME_MCP_TEST_CLOCK_STEP: "1" };
+    const a = startA("claimed", step);
+    await waitFor(`${a.flag}.at`);
+    const b = startA("skipped", step, "b");
+    const until = Date.now() + 1500;
+    while (!existsSync(`${b.flag}.at`) && Date.now() < until) await Bun.sleep(5);
+    await Bun.sleep(1000); // the clocks step about 100 times while both wait
+    writeFileSync(`${a.flag}.go`, "");
+    await Bun.sleep(300);
+    writeFileSync(`${b.flag}.go`, "");
+    expect(await a.done).toBe(0);
+    expect(await b.done).toBe(0);
+    expect(await ids()).toEqual(["a-0", "b-0", "seed0001"]);
+  }, LIMIT_MS * 2);
 });
 
 describe("a writer that skips a dead claim", () => {
@@ -157,30 +171,32 @@ describe("a writer that skips a dead claim", () => {
   }, LIMIT_MS * 2);
 });
 
-describe("a writer without links and a writer with links on the same number", () => {
-  it("A (no links) holds the claim of number 2 and has not renamed; B (links) commits; A resumes: both changes stay", async () => {
+// Invariant (the only guard of the rename, which replaces an existing name): only the holder of a
+// claim renames to its number; a claim is removed only after its revision is gone; a number whose
+// revision exists is never claimed again.
+describe("the rename never replaces a committed revision", () => {
+  it("a number that has a revision is never claimed again: A read the seed and pauses; B commits number 2; A resumes", async () => {
     await seed();
-    const a = startA("claimed", { TIME_MCP_TEST_NO_LINK: "1" });
+    const a = startA("temp");
     await waitFor(`${a.flag}.at`);
-    const b = withState((s) => { s.timers.b0000001 = timer; });
-    await Bun.sleep(300); // B reaches number 2 while A holds it
+    await withState((s) => { s.timers.b0000001 = timer; });
     writeFileSync(`${a.flag}.go`, "");
-    await b;
     expect(await a.done).toBe(0);
     expect(await ids()).toEqual(["a-0", "b0000001", "seed0001"]);
   }, LIMIT_MS * 2);
-});
 
-describe("a writer without links and a writer with links in one folder", () => {
-  for (const point of ["read", "temp"]) {
-    it(`A (no links) pauses after "${point}", B commits by link, A resumes: both changes stay`, async () => {
-      await seed();
-      const a = startA(point, { TIME_MCP_TEST_NO_LINK: "1" });
-      await waitFor(`${a.flag}.at`);
-      await withState((s) => { s.timers.b0000001 = timer; });
-      writeFileSync(`${a.flag}.go`, "");
-      expect(await a.done).toBe(0);
-      expect(await ids()).toEqual(["a-0", "b0000001", "seed0001"]);
-    }, LIMIT_MS * 2);
-  }
+  it("a late writer holds the claim of a freed number; removal takes that claim; A renames late and loses", async () => {
+    await seed();
+    const a = startA("temp+claimed", {}, "a");
+    const af = (p: string) => `${join(signals, "a-temp+claimed")}-${p}`;
+    await waitFor(`${af("temp")}.at`); // A read revision 1
+    for (let i = 0; i < 8; i++) await withState((s) => { s.timers[`b${i}000000`] = timer; }); // numbers 2..9; 2..4 removed
+    writeFileSync(`${af("temp")}.go`, "");
+    await waitFor(`${af("claimed")}.at`); // A holds the claim of the freed number 2
+    for (let i = 8; i < 12; i++) await withState((s) => { s.timers[`b${i}000000`] = timer; }); // removal may take A's claim
+    writeFileSync(`${af("claimed")}.go`, "");
+    expect(await a.done).toBe(0);
+    const want = ["a-0", "seed0001", ...Array.from({ length: 12 }, (_, i) => `b${i}000000`)].sort();
+    expect(await ids()).toEqual(want);
+  }, LIMIT_MS * 2);
 });

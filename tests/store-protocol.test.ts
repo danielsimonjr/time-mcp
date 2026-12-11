@@ -17,7 +17,6 @@ beforeEach(() => {
   spyOn(process.stderr, "write").mockImplementation(() => true);
 });
 afterEach(() => {
-  delete process.env.TIME_MCP_TEST_NO_LINK;
   if (savedDir === undefined) delete process.env.TIME_MCP_STATE_DIR;
   else process.env.TIME_MCP_STATE_DIR = savedDir;
   if (savedTimeout === undefined) delete process.env.TIME_MCP_LOCK_TIMEOUT_MS;
@@ -31,10 +30,9 @@ const doc = (id: string) => ({ timers: { [id]: timer }, stopwatches: {}, alarms:
 const far = () => performance.now() + 2000;
 const ids = async () => Object.keys((await loadState()).timers).sort();
 
-for (const noLink of [false, true]) {
-  const path = noLink ? " (no hard links)" : "";
+{
+  const path = "";
   describe(`freed numbers${path}`, () => {
-    beforeEach(() => { if (noLink) process.env.TIME_MCP_TEST_NO_LINK = "1"; });
 
     it("a late writer that takes a freed number whose next revision still exists is told it lost", () => {
       expect(commit(tmp, null, doc("r1"), null, far())).toBe(true);
@@ -90,8 +88,7 @@ describe("a damaged revision after a crash of the machine", () => {
   }
 });
 
-describe("the fallback without hard links", () => {
-  beforeEach(() => { process.env.TIME_MCP_TEST_NO_LINK = "1"; });
+describe("claims of dead and stuck writers", () => {
   const deadPid = () => Bun.spawnSync([process.execPath, "-e", "0"]).pid;
 
   it("a claim of a killed writer does not block: the next change takes the number above it", async () => {
@@ -133,9 +130,8 @@ describe("the fallback without hard links", () => {
 describe("Windows busy errors (a name under removal, a held file) mean: look again", () => {
   const busy = (c: string) => Object.assign(new Error(`${c}: forced`), { code: c });
   for (const c of ["EPERM", "EACCES", "EBUSY"]) {
-    for (const op of ["writeNew", "link", "rename"] as const) {
+    for (const op of ["writeNew", "rename"] as const) {
       it(`${c} from ${op} the first two times: the change commits, nothing else changes`, async () => {
-        if (op === "rename") process.env.TIME_MCP_TEST_NO_LINK = "1";
         await withState((s) => { s.timers.keep0001 = timer; });
         const real = io[op] as (...a: unknown[]) => unknown;
         let left = 2;

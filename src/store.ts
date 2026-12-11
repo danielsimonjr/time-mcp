@@ -2,16 +2,15 @@
 // notify hook loads it on every prompt.
 //
 // Each change makes a new revision file `state.r<N>.json`. A writer reads the
-// highest revision N, writes the new content to its own temporary file, and
-// links that file to the name of revision N+1. A link fails when the name
-// exists, so the file system lets one writer take each number, and the content
-// is complete when the name appears. The link is the commit: there is no lock
-// to hold and nothing to take over after a crash.
+// highest revision N, claims number N+1 with an exclusive create of
+// `state.r<N+1>.claim`, writes and flushes a complete copy, and renames it to the
+// revision name, so the content is complete when the name appears.
 //
-// Old revisions are removed, so a writer that paused for a long time can link a
+// Old revisions are removed, so a writer that paused for a long time can claim a
 // freed number below the highest revision. The commit test finds this case:
-// revision R is committed when no revision above R exists, or when revision R+1
-// names R as its parent. Removal walks up from the lowest revision, and stops at
+// revision R is committed when nothing above R exists and no live claim waits
+// above R, or when the next revision above R names R's random id as parent.
+// Removal walks up from the lowest revision, and stops at
 // the first revision whose writer has not finished (its temporary file still
 // exists and its process runs), so the evidence for an unfinished writer stays.
 //
@@ -19,7 +18,7 @@
 // A `state.json` without the revision mark was written by another program.
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync,
+  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync,
   renameSync, unlinkSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -102,11 +101,23 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** Test hook: TIME_MCP_TEST_PAUSE="<point>:<file>" stops at <point> until <file>.go exists. */
+/**
+ * Test hook: TIME_MCP_TEST_PAUSE="<point>:<file>" stops at <point> until <file>.go exists.
+ * "<p1>+<p2>:<file>" stops at each listed point once, with the files <file>-<point>.at and .go.
+ */
+const pausedAt = new Set<string>();
 export function pausePoint(point: string): void {
   const spec = process.env.TIME_MCP_TEST_PAUSE;
-  if (!spec || !spec.startsWith(`${point}:`)) return;
-  const file = spec.slice(point.length + 1);
+  if (!spec) return;
+  const colon = spec.indexOf(":");
+  const points = spec.slice(0, colon).split("+");
+  if (!points.includes(point)) return;
+  let file = spec.slice(colon + 1);
+  if (points.length > 1) {
+    if (pausedAt.has(point)) return;
+    pausedAt.add(point);
+    file = `${file}-${point}`;
+  }
   const fd = openSync(`${file}.at`, "w");
   closeSync(fd);
   while (!existsSync(`${file}.go`)) sleepSync(5);
@@ -258,60 +269,14 @@ function writeNew(path: string, text: string, flush = false): void {
 const durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
 
 /** The file operations whose Windows errors the store classifies; tests replace them to force errors. */
-export const io = { writeNew, link: linkSync, rename: renameSync };
+export const io = { writeNew, rename: renameSync };
 
-// Link errors that mean "this file system has no hard links" (FAT, exFAT, some shares).
-const NO_LINK = new Set(["EPERM", "ENOTSUP", "ENOSYS", "EXDEV", "EINVAL", "EISDIR", "EACCES"]);
-
-/** A link to a fresh name. Transient errors (a scanner holding the file) are retried; only a lasting refusal means "no links". */
-function linksWork(dir: string): boolean {
-  const probe = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
-  const target = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
-  writeNew(probe, "");
-  try {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        linkSync(probe, target);
-        removeQuietly(target);
-        return true;
-      } catch (err) {
-        if (!TRANSIENT.has(code(err)) || attempt >= RETRY_DELAYS_MS.length) return false;
-        sleepSync(RETRY_DELAYS_MS[attempt]);
-      }
-    }
-  } finally {
-    removeQuietly(probe);
-  }
-}
-
-/** Folders where a probe link worked. Only a positive answer is kept: a refusal is probed again each change. */
-const linkSupport = new Set<string>();
-
-function linksHere(dir: string): boolean {
-  if (process.env.TIME_MCP_TEST_NO_LINK) return false;
-  if (linkSupport.has(dir)) return true;
-  if (!linksWork(dir)) return false;
-  linkSupport.add(dir);
-  return true;
-}
-
-/** Link `tmp` to revision n. False when the name exists or is busy (on NTFS a name under removal gives EPERM). */
-function claimByLink(tmp: string, name: string): boolean {
-  try {
-    io.link(tmp, name);
-    return true;
-  } catch (err) {
-    if (code(err) === "EEXIST" || NO_LINK.has(code(err)) || TRANSIENT.has(code(err))) return false;
-    throw err;
-  }
-}
-
-// Every writer first creates `state.r<N>.claim` (exclusive
-// create, with its pid), then links (or, without links, renames) a complete, closed file to the revision
-// name. Only the holder of a claim renames to that name, and a claim is removed
-// only after its revision, so the rename never replaces a revision. A claim
-// whose revision does not exist and whose process is gone is skipped: the
-// writer claims the next number. Revision numbers can therefore have gaps.
+// One path on every file system: a writer creates `state.r<N>.claim` (exclusive create), writes
+// and flushes a complete copy, and renames it to the revision name. A rename replaces an
+// existing name, so the only guard is: only the holder of a claim renames to its number, a claim
+// is removed only after its revision is gone, and a number whose revision exists is never claimed
+// again (an existing claim refuses the create). A claim whose revision does not exist and whose
+// process is gone is skipped: the writer claims the next number, so numbers can have gaps.
 const claimPath = (dir: string, n: number) => join(dir, `state.r${n}.claim`);
 // A claim holds "<pid> <id>". It counts as live while its process runs, unless this process has
 // seen the same claim unchanged for CLAIM_STALE_MS on its own monotonic clock (a reused process id
@@ -399,35 +364,27 @@ export function commit(dir: string, base: { n: number; id: string } | null, body
   let taken = false;
   let claimed: number | null = null;
   try {
-    writeNew(tmp, textFor(n), durable()); // also the "writer not finished" evidence for removal
+    writeNew(tmp, ""); // the "writer not finished" evidence for removal, named by this revision's id
     pausePoint("temp");
-    // Both paths take the number's claim first, so a writer with links and one without
-    // can never hold the same number: the rename below never replaces a linked revision.
     const m = claimByRename(dir, n);
     if (m === null) return false;
     claimed = m;
-    const links = linksHere(dir);
-    // The temporary file stays until the end (the evidence for removal); a rename or a skipped
-    // number uses a copy that carries the number taken.
-    const copy = links && m === n ? null : tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     n = m;
+    const copy = tmpPath(dir, process.pid, randomBytes(12).toString("hex"));
     try {
-      if (copy) writeNew(copy, textFor(n), durable());
+      writeNew(copy, textFor(n), durable());
       pausePoint("claimed");
-      if (links) taken = claimByLink(copy ?? tmp, revPath(dir, n));
-      else if (copy) {
-        try {
-          renameRetry(copy, revPath(dir, n));
-          taken = true;
-        } catch (err) {
-          if (!TRANSIENT.has(code(err))) throw err; // busy past the retries: nothing changed, look again
-        }
+      try {
+        renameRetry(copy, revPath(dir, n));
+        taken = true;
+      } catch (err) {
+        if (!TRANSIENT.has(code(err))) throw err; // held past the retries: nothing changed, look again
       }
     } finally {
-      if (copy) removeQuietly(copy);
+      removeQuietly(copy);
     }
     if (!taken) return false;
-    pausePoint("linked");
+    pausePoint("renamed");
     mine = isCommitted(dir, n, id, deadline);
     if (!mine) removeQuietly(revPath(dir, n)); // a number below the highest revision: no reader builds on it
     return mine;
@@ -558,6 +515,7 @@ function collect(dir: string): void {
         if (processAlive(mark.pid)) break;
         unlinkSync(tmpPath(dir, mark.pid, mark.id));
       }
+      pausePoint("removal");
       unlinkSync(revPath(dir, r));
     }
     const names = readdirSync(dir);
