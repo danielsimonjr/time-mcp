@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { HANDLERS } from "../src/tools.js";
-import { loadState, saveState, withState } from "../src/state.js";
+import { loadState, saveState, stateDir, withState } from "../src/state.js";
 
 let tmp: string;
 const saved: Record<string, string | undefined> = {};
@@ -33,18 +33,12 @@ const stateFile = () => join(tmp, "state.json");
 const strayFiles = () => readdirSync(tmp).filter((f) => f !== "state.json");
 
 describe("D5: a blank TIME_MCP_STATE_DIR counts as absent", () => {
-  for (const blank of ["", "   "]) {
-    it(`timer_start works with TIME_MCP_STATE_DIR=${JSON.stringify(blank)}`, async () => {
-      const home = join(tmp, "home");
-      mkdirSync(home);
-      process.env.HOME = home;
-      process.env.USERPROFILE = home;
-      expect(homedir()).toBe(home); // precondition: the fallback folder is the temporary one
+  // homedir() is not redirected in-process on every platform, so this checks the
+  // resolved path and writes nothing.
+  for (const blank of ["", "   ", "\t"]) {
+    it(`stateDir() falls back to the home folder with TIME_MCP_STATE_DIR=${JSON.stringify(blank)}`, () => {
       process.env.TIME_MCP_STATE_DIR = blank;
-      const r = JSON.parse(await HANDLERS.timer_start({ duration: "5m" }));
-      expect(r.status).toBe("ok");
-      const onDisk = JSON.parse(readFileSync(join(home, ".time-mcp", "state.json"), "utf8"));
-      expect(Object.keys(onDisk.timers)).toEqual([r.timer_id]);
+      expect(stateDir()).toBe(join(homedir(), ".time-mcp"));
     });
   }
 });
