@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DateTime } from "luxon";
@@ -84,5 +84,105 @@ describe("D15: the validator agrees with the published schema", () => {
   it("timezone: null is refused, as the JSON schema refuses it", async () => {
     await expect(HANDLERS.alarm_set({ when: "in 1h", timezone: null })).rejects.toThrow();
     await expect(HANDLERS.get_current_time({ timezone: null })).rejects.toThrow();
+  });
+});
+
+// D2: text from the state file or from tool input is cleaned and cut where it enters a tool result.
+// The state file is written by hand (another program or a person can write it), so no start tool
+// has cleaned the label before the read.
+describe("D2: every read tool cleans what it prints", () => {
+  const HOSTILE = "a\u{E0041}b‮c­d︀e\nf"; // tag character, right-to-left override, soft hyphen, variation selector, newline
+  const CLEANED = "a b c d e f";
+  // Code points that no tool result may hold, in any field.
+  const unsafe = (text: string) =>
+    [...text].filter((c) => {
+      const cp = c.codePointAt(0) as number;
+      return (cp >= 0xe0000 && cp <= 0xe007f) || cp === 0x202e || cp === 0xad || (cp >= 0xfe00 && cp <= 0xfe0e) || (cp >= 0xe0100 && cp <= 0xe01ef);
+    });
+  const iso = (ms: number) => new Date(Date.now() + ms).toISOString();
+  const seed = () => writeFileSync(join(tmp, "state.json"), JSON.stringify({
+    timers: {
+      t0000001: { label: HOSTILE, started_at: iso(-1000), expires_at: iso(60_000), cancelled_at: null },
+      tlong001: { label: "L".repeat(300), started_at: iso(-1000), expires_at: iso(60_000), cancelled_at: null },
+      tnull001: { label: null, started_at: iso(-1000), expires_at: iso(60_000), cancelled_at: null },
+    },
+    stopwatches: { s0000001: { label: HOSTILE, started_at: iso(-1000), stopped_at: null } },
+    alarms: { a0000001: { label: HOSTILE, fires_at: iso(60_000), cancelled_at: null } },
+  }));
+  beforeEach(seed);
+
+  it("the list tools print a cleaned label and cut a long one to 200 characters", async () => {
+    const timers = (await call("timer_list", {})).timers as Array<{ timer_id: string; label: string | null }>;
+    const byId = Object.fromEntries(timers.map((t) => [t.timer_id, t.label]));
+    expect(byId.t0000001).toBe(CLEANED);
+    expect(byId.tlong001).toBe(`${"L".repeat(200)}...`);
+    expect(byId.tnull001).toBeNull();
+    expect((await call("stopwatch_list", {})).stopwatches[0].label).toBe(CLEANED);
+    expect((await call("alarm_list", {})).alarms[0].label).toBe(CLEANED);
+  });
+
+  it("the check tools print a cleaned label", async () => {
+    expect((await call("timer_check", { timer_id: "t0000001" })).timer.label).toBe(CLEANED);
+    expect((await call("stopwatch_check", { stopwatch_id: "s0000001" })).stopwatch.label).toBe(CLEANED);
+    expect((await call("alarm_check", { alarm_id: "a0000001" })).alarm.label).toBe(CLEANED);
+  });
+
+  it("cancel and stop print a cleaned label too, and the stored label stays as it was", async () => {
+    expect((await call("timer_cancel", { timer_id: "t0000001" })).timer.label).toBe(CLEANED);
+    expect((await call("stopwatch_stop", { stopwatch_id: "s0000001" })).stopwatch.label).toBe(CLEANED);
+    expect((await call("alarm_cancel", { alarm_id: "a0000001" })).alarm.label).toBe(CLEANED);
+    const stored = JSON.parse(readFileSync(join(tmp, "state.json"), "utf8"));
+    expect(stored.timers.t0000001.label).toBe(HOSTILE); // cleaned at output only: no change rewrites a stored label
+  });
+
+  it("no result holds a tag character, a bidi control, a soft hyphen or a variation selector", async () => {
+    const results = [
+      await HANDLERS.timer_list({}), await HANDLERS.stopwatch_list({}), await HANDLERS.alarm_list({}),
+      await HANDLERS.timer_check({ timer_id: "t0000001" }), await HANDLERS.stopwatch_check({ stopwatch_id: "s0000001" }), await HANDLERS.alarm_check({ alarm_id: "a0000001" }),
+    ];
+    for (const text of results) expect({ text, found: unsafe(text) }).toEqual({ text, found: [] });
+  });
+
+  it("an id from the caller is cleaned in the not-found message of all six tools that take one", async () => {
+    const id = "x\u{E0041}‮y\n";
+    for (const [tool, key, what] of [
+      ["timer_check", "timer_id", "Timer"], ["timer_cancel", "timer_id", "Timer"],
+      ["stopwatch_check", "stopwatch_id", "Stopwatch"], ["stopwatch_stop", "stopwatch_id", "Stopwatch"],
+      ["alarm_check", "alarm_id", "Alarm"], ["alarm_cancel", "alarm_id", "Alarm"],
+    ] as const) {
+      const r = await call(tool, { [key]: id });
+      expect({ tool, error: r.error }).toEqual({ tool, error: `${what} 'x  y ' not found` });
+    }
+    const long = await call("timer_check", { timer_id: "z".repeat(500) });
+    expect(long.error).toBe(`Timer '${"z".repeat(200)}...' not found`);
+  });
+
+  it("text from the caller is cleaned in the error of the parsers and the time tools", async () => {
+    const tag = "\u{E0041}";
+    const results = [
+      await HANDLERS.timer_start({ duration: `5${tag}x` }),
+      await HANDLERS.alarm_set({ when: "garb‮age" }),
+      await HANDLERS.alarm_set({ when: "yesterday " }), // in the past: the message names the text
+      await HANDLERS.alarm_set({ when: "in 1 hour", timezone: `Nope${tag}` }),
+      await HANDLERS.get_current_time({ timezone: `Nope${tag}` }),
+      await HANDLERS.convert_time({ source_timezone: `Nope${tag}`, time: "10:00", target_timezone: "UTC" }),
+      await HANDLERS.convert_time({ source_timezone: "UTC", time: `10${tag}:00`, target_timezone: "UTC" }),
+    ];
+    for (const text of results) {
+      expect(JSON.parse(text).status).toBe("error");
+      expect({ text, found: unsafe(text) }).toEqual({ text, found: [] });
+      expect(text).not.toContain(" ");
+    }
+    expect(JSON.parse(results[2]).error).toContain("Alarm time 'yesterday ' is in the past");
+    expect(JSON.parse(results[3]).error).toBe("Unknown IANA timezone: 'Nope '");
+  });
+
+  it("a timestamp with an invisible character makes the record malformed, so no tool prints it", async () => {
+    writeFileSync(join(tmp, "state.json"), JSON.stringify({
+      timers: { bad00001: { label: "x", started_at: iso(-1000), expires_at: iso(60_000), cancelled_at: `${iso(-500)}‮` } },
+      stopwatches: {}, alarms: {},
+    }));
+    expect((await call("timer_list", {})).count).toBe(0);
+    expect(readdirSync(tmp)).toEqual(["state.json"]);
   });
 });

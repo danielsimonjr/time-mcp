@@ -1,7 +1,7 @@
 // The part of the notify hook that runs only when something may be due. It
 // loads luxon and zod, so the hook imports it only then.
 import { DateTime } from "luxon";
-import { readSetting, type Range } from "./settings.js";
+import { setting } from "./settings.js";
 import { withState } from "./state.js";
 import { printable } from "./text.js";
 import type { State } from "./state.js";
@@ -14,7 +14,7 @@ import type { State } from "./state.js";
 export function notifyDue(timeoutMs: number): Promise<string[]> {
   return withState(
     (s) => collectNotifications(s, DateTime.utc()).lines,
-    { saveIf: (found) => found.length > 0, timeoutMs, retryBusy: false },
+    { saveIf: (found) => found.length > 0, timeoutMs },
   );
 }
 
@@ -37,11 +37,9 @@ function labelPart(label: string | null | undefined): string {
   return label ? ` ${JSON.stringify(printable(label))}` : "";
 }
 
-/** The most bytes of record lines one prompt shows (TIME_MCP_HOOK_MAX_BYTES; default 4096, 512 to 65536). */
-const MAX_BYTES: Range = { def: 4096, min: 512, max: 65_536, whole: true };
-
+/** The most bytes of record lines one prompt shows (TIME_MCP_HOOK_MAX_BYTES). */
 export function maxBytes(): number {
-  return readSetting("TIME_MCP_HOOK_MAX_BYTES", MAX_BYTES).value;
+  return setting("TIME_MCP_HOOK_MAX_BYTES");
 }
 
 /**
@@ -53,11 +51,9 @@ function announced(notifiedAt: string | null | undefined, now: DateTime): boolea
   return !!notifiedAt && DateTime.fromISO(notifiedAt) <= now;
 }
 
-/** The most records one prompt shows (TIME_MCP_HOOK_MAX_LINES; default 20, 1 to 1000). */
-const MAX_LINES: Range = { def: 20, min: 1, max: 1000, whole: true };
-
+/** The most records one prompt shows (TIME_MCP_HOOK_MAX_LINES). */
 export function maxLines(): number {
-  return readSetting("TIME_MCP_HOOK_MAX_LINES", MAX_LINES).value;
+  return setting("TIME_MCP_HOOK_MAX_LINES");
 }
 
 /**

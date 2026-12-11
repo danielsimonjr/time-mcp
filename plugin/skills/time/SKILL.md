@@ -24,7 +24,7 @@ A judgment layer over the `time-mcp` server's 14 tools — current time lookup, 
 
 ### Timer
 
-`timer_start(duration, label?)` takes a duration string (`"5m"`, `"1h30m"`, `"90s"`, `"1d2h3m4s"`, or a bare integer of seconds) and returns an 8-character `timer_id`. Use `timer_check(timer_id)` to get status (`running`/`expired`/`cancelled`) and remaining seconds, `timer_cancel(timer_id)` to stop it early (idempotent — cancelling an already-cancelled timer is fine), and `timer_list()` to see all timers regardless of state (finished records older than `TIME_MCP_RETENTION_DAYS`, default 30, are removed).
+`timer_start(duration, label?)` takes a duration string (`"5m"`, `"1h30m"`, `"90s"`, `"1d2h3m4s"`, or a bare integer of seconds) and returns an 8-character `timer_id`. Use `timer_check(timer_id)` to get status (`running`/`expired`/`cancelled`) and remaining seconds, `timer_cancel(timer_id)` to stop it early (idempotent — cancelling an already-cancelled timer is fine), and `timer_list()` to see all timers regardless of state (finished records older than `TIME_MCP_RETENTION_DAYS`, default 30, are not shown and are removed by the next change).
 
 ### Stopwatch
 

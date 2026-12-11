@@ -1,33 +1,55 @@
-// Numeric settings from the environment. One rule for every setting:
-//   - blank, text (including `Infinity` and `NaN`), a hexadecimal, octal or binary form, zero
-//     or a negative number give the default;
+// Numeric settings from the environment. This is the one table of them, and one rule for
+// every setting:
+//   - blank gives the default, and no warning;
+//   - text (including `Infinity` and `NaN`), a hexadecimal, octal or binary form, zero or a
+//     negative number give the default, and one warning to stderr for each distinct text;
 //   - a decimal number (digits, an optional fraction, an optional exponent such as `1e3`) is
-//     held to the range from `min` to `max`; a whole-number setting then rounds down.
-// This module imports nothing: the notify hook reads it on every prompt.
+//     held to the range from `min` to `max`, without a warning; a whole-number setting then
+//     rounds down.
+// The table in the README lists the same names, defaults and ranges; tests/readme.test.ts
+// compares the two. This module imports nothing: the notify hook reads it on every prompt.
 
 export interface Range { def: number; min: number; max: number; whole?: boolean }
 
-const PLAIN_DECIMAL = /^(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/;
+export const SETTINGS = {
+  // How long a change tries again when other writers win, in ms.
+  TIME_MCP_LOCK_TIMEOUT_MS: { def: 5000, min: 1, max: 60_000 },
+  // The same bound for the notify hook, in ms.
+  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1000, min: 1, max: 60_000 },
+  // The largest file the store reads, in bytes (32 MiB; 1 GiB at most).
+  TIME_MCP_MAX_STATE_BYTES: { def: 32 * 1024 * 1024, min: 1024, max: 1024 * 1024 * 1024, whole: true },
+  // Settled records older than this are removed by the next change, in days.
+  TIME_MCP_RETENTION_DAYS: { def: 30, min: 1, max: 36500, whole: true },
+  // The most valid records the state file holds.
+  TIME_MCP_MAX_RECORDS: { def: 10000, min: 1, max: 1_000_000, whole: true },
+  // The most bytes of record lines one prompt shows.
+  TIME_MCP_HOOK_MAX_BYTES: { def: 4096, min: 512, max: 65_536, whole: true },
+  // The most records one prompt shows.
+  TIME_MCP_HOOK_MAX_LINES: { def: 20, min: 1, max: 1000, whole: true },
+} as const satisfies Record<string, Range>;
 
-/** The value of the setting `name`; `invalid` holds its text when the text gave the default. */
-export function readSetting(name: string, range: Range): { value: number; invalid: string | null } {
+export type SettingName = keyof typeof SETTINGS;
+
+const PLAIN_DECIMAL = /^(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/;
+const warned = new Set<string>();
+
+/** The value of the setting `name`. A text that gives the default is named once on stderr. */
+export function setting(name: SettingName): number {
+  const range: Range = SETTINGS[name];
   const raw = process.env[name]?.trim();
-  if (!raw) return { value: range.def, invalid: null };
+  if (!raw) return range.def;
   const n = PLAIN_DECIMAL.test(raw) ? Number(raw) : NaN;
-  if (!(n > 0)) return { value: range.def, invalid: raw };
+  if (!(n > 0)) {
+    if (!warned.has(`${name}=${raw}`)) {
+      warned.add(`${name}=${raw}`); // once for each text in a process: the code reads a setting often
+      process.stderr.write(`time-mcp: ${name}='${raw}' is not a positive number; using ${range.def}\n`);
+    }
+    return range.def;
+  }
   const held = Math.min(range.max, Math.max(range.min, n));
-  return { value: range.whole ? Math.floor(held) : held, invalid: null };
+  return range.whole ? Math.floor(held) : held;
 }
 
-// Retention and size:
-//   TIME_MCP_RETENTION_DAYS  settled records older than this are removed on the next change (default 30)
-//   TIME_MCP_MAX_RECORDS     the most valid records the state file holds (default 10000)
-const RETENTION_DAYS: Range = { def: 30, min: 1, max: 36500, whole: true };
-const MAX_RECORDS: Range = { def: 10000, min: 1, max: 1_000_000, whole: true };
-
 export function retentionSettings(): { retentionDays: number; maxRecords: number } {
-  return {
-    retentionDays: readSetting("TIME_MCP_RETENTION_DAYS", RETENTION_DAYS).value,
-    maxRecords: readSetting("TIME_MCP_MAX_RECORDS", MAX_RECORDS).value,
-  };
+  return { retentionDays: setting("TIME_MCP_RETENTION_DAYS"), maxRecords: setting("TIME_MCP_MAX_RECORDS") };
 }

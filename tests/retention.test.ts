@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DateTime } from "luxon";
@@ -139,6 +139,47 @@ describe("a live record never ages out", () => {
     expect(Object.keys(s.timers)).toEqual(["run00001"]); // the record settled 80 days ago is older than any clock reading
     expect(Object.keys(s.stopwatches).sort()).toEqual(["run00001", "stop0001"]);
     expect(Object.keys(s.alarms).sort()).toEqual(["due00001", "far00001"]);
+  });
+});
+
+describe("D1: a read tool shows the retention view of the next change, and writes nothing", () => {
+  const stamp = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+  const seed = () => writeFileSync(file(), JSON.stringify({
+    timers: {
+      oldcanc1: { label: null, started_at: stamp(110), expires_at: stamp(109), cancelled_at: stamp(100) },
+      oldnoti1: { label: null, started_at: stamp(110), expires_at: stamp(109), cancelled_at: null, notified_at: stamp(100) },
+      olddue01: { label: null, started_at: stamp(110), expires_at: stamp(109), cancelled_at: null }, // due, never announced: live
+      fresh001: { label: null, started_at: stamp(2), expires_at: stamp(1), cancelled_at: stamp(1) }, // written a day ago: the newest time in the state
+    },
+    stopwatches: {
+      oldstop1: { label: null, started_at: stamp(110), stopped_at: stamp(100) },
+      oldrun01: { label: null, started_at: stamp(110), stopped_at: null }, // running: live
+    },
+    alarms: { oldcanc2: { label: null, fires_at: ahead(1), cancelled_at: stamp(100) }, pend0001: { label: null, fires_at: ahead(1), cancelled_at: null } },
+  }));
+  const folder = () => ({ names: readdirSync(tmp).sort(), text: readFileSync(file(), "utf8") });
+
+  it("list and check hide a settled record older than the period and leave the folder as it was", async () => {
+    seed();
+    const before = folder();
+    const ids = async (tool: string, key: string) => (JSON.parse(await HANDLERS[tool]({}))[key] as Array<Record<string, string>>).map((r) => Object.values(r)[0]).sort();
+    expect(await ids("timer_list", "timers")).toEqual(["fresh001", "olddue01"]);
+    expect(await ids("stopwatch_list", "stopwatches")).toEqual(["oldrun01"]);
+    expect(await ids("alarm_list", "alarms")).toEqual(["pend0001"]);
+    for (const [tool, key, id] of [["timer_check", "timer_id", "oldcanc1"], ["timer_check", "timer_id", "oldnoti1"], ["stopwatch_check", "stopwatch_id", "oldstop1"], ["alarm_check", "alarm_id", "oldcanc2"]] as const) {
+      const r = JSON.parse(await HANDLERS[tool]({ [key]: id }));
+      expect({ tool, id, status: r.status }).toEqual({ tool, id, status: "error" });
+      expect(r.error).toMatch(/not found/);
+    }
+    expect(JSON.parse(await HANDLERS.timer_check({ timer_id: "fresh001" })).status).toBe("ok");
+    expect(folder()).toEqual(before); // no file written, renamed or created
+  });
+
+  it("the read view equals what the next change leaves", async () => {
+    seed();
+    const shown = JSON.parse(await HANDLERS.timer_list({})).timers.map((t: { timer_id: string }) => t.timer_id).sort();
+    await HANDLERS.stopwatch_start({});
+    expect(Object.keys(onDisk().timers).sort()).toEqual(shown);
   });
 });
 

@@ -1,5 +1,5 @@
-// Text from callers (labels) and from the state file (labels, ids) is printed
-// into tool results and into the notify hook's additionalContext. Control
+// Text from callers (labels, ids, zone names, durations, times) and from the state file (labels,
+// ids) is printed into tool results and into the notify hook's additionalContext. Control
 // characters, line and paragraph separators, bidi controls and invisible
 // characters are replaced by a space, so such text cannot start a new line,
 // reorder the output or hide text. The zero-width joiner (U+200D) is kept: emoji
@@ -49,11 +49,20 @@ export function acceptLabel(label: string | undefined): string | null {
   if ([...label].length > MAX_LABEL_LENGTH) {
     throw new Error(`The label is too long; the maximum is ${MAX_LABEL_LENGTH} characters`);
   }
-  return sanitizeText(label);
+  return printable(label);
 }
 
-/** Text from the state file, made safe to print on one line and cut to the label limit. */
+/**
+ * The one cleaner of every string from the state file or from tool input that goes into a tool
+ * result, the hook output or a log line: made safe to print on one line and cut to the label limit.
+ * Apply it to each value that is put into a message, not to a whole message of this program.
+ */
 export function printable(s: string): string {
   const chars = [...sanitizeText(s)];
   return chars.length > MAX_LABEL_LENGTH ? `${chars.slice(0, MAX_LABEL_LENGTH).join("")}...` : chars.join("");
+}
+
+/** A label from the state file, for a tool result: no label stays no label. */
+export function printableLabel(label: string | null): string | null {
+  return label === null ? null : printable(label);
 }
