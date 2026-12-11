@@ -1,5 +1,5 @@
 // Attacks on the revision protocol: freed numbers, hostile names, damaged
-// revisions after a crash, and the fallback without hard links.
+// revisions after a crash, and busy errors from the file system.
 import { describe, it, expect, beforeEach, afterEach, spyOn, mock } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

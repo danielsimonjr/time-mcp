@@ -18,7 +18,7 @@
 // A `state.json` without the revision mark was written by another program.
 import { randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync,
+  closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync,
   renameSync, unlinkSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -29,15 +29,20 @@ import { testSwitch } from "./test-switch.js";
 // Settings in milliseconds (the rule of readSetting applies):
 //   TIME_MCP_LOCK_TIMEOUT_MS  how long a change tries again when other writers win (default 5000, 1 to 60000)
 //   TIME_MCP_HOOK_TIMEOUT_MS  the same bound for the notify hook (default 1000, 1 to 60000)
-const SETTINGS: Record<"TIME_MCP_LOCK_TIMEOUT_MS" | "TIME_MCP_HOOK_TIMEOUT_MS", Range> = {
+//   TIME_MCP_MAX_STATE_BYTES  the largest file the store reads, in bytes (default 33554432 = 32 MiB, 1024 to 1 GiB)
+const SETTINGS: Record<"TIME_MCP_LOCK_TIMEOUT_MS" | "TIME_MCP_HOOK_TIMEOUT_MS" | "TIME_MCP_MAX_STATE_BYTES", Range> = {
   TIME_MCP_LOCK_TIMEOUT_MS: { def: 5000, min: 1, max: 60_000 },
   TIME_MCP_HOOK_TIMEOUT_MS: { def: 1000, min: 1, max: 60_000 },
+  TIME_MCP_MAX_STATE_BYTES: { def: 32 * 1024 * 1024, min: 1024, max: 1024 * 1024 * 1024, whole: true },
 };
+
+const warned = new Set<string>();
 
 export function setting(name: keyof typeof SETTINGS): number {
   const { value, invalid } = readSetting(name, SETTINGS[name]);
-  if (invalid !== null) {
-    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number of milliseconds; using ${value}\n`);
+  if (invalid !== null && !warned.has(`${name}=${invalid}`)) {
+    warned.add(`${name}=${invalid}`); // once per process: the store reads this setting often
+    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number; using ${value}\n`);
   }
   return value;
 }
@@ -140,12 +145,30 @@ function numbersOf(names: string[], re: RegExp): number[] {
   return out.sort((a, b) => a - b);
 }
 
-/** File text, or null when it does not exist. Transient Windows errors are retried. */
+/** Thrown, before any byte is read, when a file is larger than TIME_MCP_MAX_STATE_BYTES. */
+export class FileTooLargeError extends Error {}
+
+/**
+ * File text, or null when it does not exist. Transient Windows errors are
+ * retried. A file larger than TIME_MCP_MAX_STATE_BYTES is refused before it is
+ * read, so a hand-edited or hostile file costs no memory and nothing is changed.
+ */
 export function readText(path: string): string | null {
   for (let attempt = 0; ; attempt++) {
     try {
-      return readFileSync(path, "utf8");
+      const fd = openSync(path, "r");
+      try {
+        const size = fstatSync(fd).size;
+        const limit = setting("TIME_MCP_MAX_STATE_BYTES");
+        if (size > limit) {
+          throw new FileTooLargeError(`The state file ${path} is ${size} bytes, more than the limit of ${limit} bytes (TIME_MCP_MAX_STATE_BYTES); nothing was changed. Check the file, or raise the limit`);
+        }
+        return readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
     } catch (err) {
+      if (err instanceof FileTooLargeError) throw err;
       if (code(err) === "ENOENT") return null;
       if (TRANSIENT.has(code(err)) && attempt < RETRY_DELAYS_MS.length) {
         sleepSync(RETRY_DELAYS_MS[attempt]);
@@ -186,8 +209,8 @@ function headOf(text: string, n: number): Head | null {
  * The highest complete revision, or null when none exists. A listed name that
  * is gone when read was removed as old: the list is read again.
  *
- * A revision name appears only with its complete content (a link or a rename of
- * a closed file), so a revision that does not parse is damage: a crash of the
+ * A revision name appears only with its complete content (a rename of a
+ * closed file), so a revision that does not parse is damage: a crash of the
  * computer before the data reached the disk, or a file that a person changed.
  * It can never become readable. Readers skip it. With `repair` (writers only),
  * each such revision above the newest one that parses is read once more after

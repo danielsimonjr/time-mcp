@@ -40074,6 +40074,7 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -40087,12 +40088,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 var SETTINGS = {
   TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
-  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 }
+  TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 },
+  TIME_MCP_MAX_STATE_BYTES: { def: 32 * 1024 * 1024, min: 1024, max: 1024 * 1024 * 1024, whole: true }
 };
+var warned = /* @__PURE__ */ new Set();
 function setting(name) {
   const { value, invalid } = readSetting(name, SETTINGS[name]);
-  if (invalid !== null) {
-    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number of milliseconds; using ${value}
+  if (invalid !== null && !warned.has(`${name}=${invalid}`)) {
+    warned.add(`${name}=${invalid}`);
+    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number; using ${value}
 `);
   }
   return value;
@@ -40165,11 +40169,24 @@ function numbersOf(names, re) {
   }
   return out.sort((a, b) => a - b);
 }
+var FileTooLargeError = class extends Error {
+};
 function readText(path) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return readFileSync(path, "utf8");
+      const fd = openSync(path, "r");
+      try {
+        const size = fstatSync(fd).size;
+        const limit = setting("TIME_MCP_MAX_STATE_BYTES");
+        if (size > limit) {
+          throw new FileTooLargeError(`The state file ${path} is ${size} bytes, more than the limit of ${limit} bytes (TIME_MCP_MAX_STATE_BYTES); nothing was changed. Check the file, or raise the limit`);
+        }
+        return readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
     } catch (err) {
+      if (err instanceof FileTooLargeError) throw err;
       if (code(err) === "ENOENT") return null;
       if (TRANSIENT.has(code(err)) && attempt < RETRY_DELAYS_MS.length) {
         sleepSync(RETRY_DELAYS_MS[attempt]);

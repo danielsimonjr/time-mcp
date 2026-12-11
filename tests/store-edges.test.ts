@@ -78,7 +78,7 @@ describe("commit by revision", () => {
     expect(Object.keys((await loadState()).timers).sort()).toEqual(["mine0001", "other001"]);
   });
 
-  it("a writer that links a freed number below the highest revision is told it lost", () => {
+  it("a writer that takes a freed number below the highest revision is told it lost", () => {
     const doc = (id: string) => ({ timers: { [id]: timer }, stopwatches: {}, alarms: {} });
     const far = performance.now() + 1000;
     expect(commit(tmp, null, doc("r1"), null, far)).toBe(true);

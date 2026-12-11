@@ -54,6 +54,7 @@ import { randomBytes } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -67,8 +68,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 function setting(name) {
   const { value, invalid } = readSetting(name, SETTINGS[name]);
-  if (invalid !== null) {
-    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number of milliseconds; using ${value}
+  if (invalid !== null && !warned.has(`${name}=${invalid}`)) {
+    warned.add(`${name}=${invalid}`);
+    process.stderr.write(`time-mcp: ${name}='${invalid}' is not a positive number; using ${value}
 `);
   }
   return value;
@@ -130,8 +132,19 @@ function numbersOf(names, re) {
 function readText(path) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return readFileSync(path, "utf8");
+      const fd = openSync(path, "r");
+      try {
+        const size = fstatSync(fd).size;
+        const limit = setting("TIME_MCP_MAX_STATE_BYTES");
+        if (size > limit) {
+          throw new FileTooLargeError(`The state file ${path} is ${size} bytes, more than the limit of ${limit} bytes (TIME_MCP_MAX_STATE_BYTES); nothing was changed. Check the file, or raise the limit`);
+        }
+        return readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
     } catch (err) {
+      if (err instanceof FileTooLargeError) throw err;
       if (code(err) === "ENOENT") return null;
       if (TRANSIENT.has(code(err)) && attempt < RETRY_DELAYS_MS.length) {
         sleepSync(RETRY_DELAYS_MS[attempt]);
@@ -416,7 +429,7 @@ function collect(dir) {
   } catch {
   }
 }
-var SETTINGS, KEEP, seen, STALL_LIMIT, STALL_AGE_MS, RETRY_DELAYS_MS, TRANSIENT, REV_RE, CLAIM_RE, TMP_RE, mirrorPath, revPath, tmpPath, code, pausedAt, isObject, durable, io, claimPath, CLAIM_STALE_MS, CLAIM_PID_GRACE_MS, turnPath, myTurn, MTMP_RE;
+var SETTINGS, warned, KEEP, seen, STALL_LIMIT, STALL_AGE_MS, RETRY_DELAYS_MS, TRANSIENT, REV_RE, CLAIM_RE, TMP_RE, mirrorPath, revPath, tmpPath, code, pausedAt, FileTooLargeError, isObject, durable, io, claimPath, CLAIM_STALE_MS, CLAIM_PID_GRACE_MS, turnPath, myTurn, MTMP_RE;
 var init_store = __esm({
   "src/store.ts"() {
     "use strict";
@@ -424,8 +437,10 @@ var init_store = __esm({
     init_test_switch();
     SETTINGS = {
       TIME_MCP_LOCK_TIMEOUT_MS: { def: 5e3, min: 1, max: 6e4 },
-      TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 }
+      TIME_MCP_HOOK_TIMEOUT_MS: { def: 1e3, min: 1, max: 6e4 },
+      TIME_MCP_MAX_STATE_BYTES: { def: 32 * 1024 * 1024, min: 1024, max: 1024 * 1024 * 1024, whole: true }
     };
+    warned = /* @__PURE__ */ new Set();
     KEEP = 4;
     seen = /* @__PURE__ */ new Map();
     STALL_LIMIT = 64;
@@ -440,6 +455,8 @@ var init_store = __esm({
     tmpPath = (dir, pid, id) => join(dir, `state.t${pid}-${id}.json`);
     code = (err) => err.code ?? "";
     pausedAt = /* @__PURE__ */ new Set();
+    FileTooLargeError = class extends Error {
+    };
     isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
     durable = () => process.env.TIME_MCP_FSYNC?.trim() !== "0";
     io = { writeNew, rename: renameSync };

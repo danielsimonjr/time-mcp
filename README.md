@@ -69,7 +69,7 @@ parsing.
   of `state.r<N+1>.claim`, so one writer takes each number. It writes, flushes
   and closes a complete copy, and renames it to the revision name, so a
   revision name appears only with its complete content. The same path works on
-  every file system (no hard links are needed).
+  every file system.
   A writer that loses reads the new state and applies its change again.
   Every revision names its parent by a random id, so a writer that takes a
   number freed by the removal of old revisions sees that the next revision does
@@ -152,6 +152,14 @@ parsing.
   error names the live and the settled counts, and the cap removes nothing.
   Malformed records are never removed and never counted. Unknown top-level keys
   are kept.
+- **State file size.** Each revision is a complete copy, with 5 revisions and
+  `state.json` in the folder. At the default cap of 10000 records, one revision
+  has about 1.7 MB, the folder about 10 MB, and one change takes about 200 ms
+  (measured on an idle Windows computer; 35 ms for a small file). The store
+  refuses to read a file above `TIME_MCP_MAX_STATE_BYTES` (default 33554432,
+  range 1024 to 1073741824) before it reads one byte. The error names the file,
+  its size and the limit; no tool writes, renames or replaces anything, and the
+  hook prints nothing and exits 0.
 - **No silent data loss.** Only a missing state file means an empty state; any
   other read error fails the tool call and writes nothing. A record that fails
   validation (for example a timestamp that is not ISO 8601) is not shown, is

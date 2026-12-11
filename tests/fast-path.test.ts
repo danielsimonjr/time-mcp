@@ -92,8 +92,15 @@ describe("fast path on hostile content", () => {
       expect(typeof mayBeDue(NOW)).toBe("boolean");
     });
   }
-  it("a 50 MB file: answers within a few seconds", () => {
+  it("a 50 MB file: refused within a few seconds (above the size limit; the hook entry catches it)", () => {
     const big = { timers: {} as Record<string, unknown>, alarms: {}, pad: "x".repeat(50 * 1024 * 1024) };
+    writeFileSync(join(tmp, "state.json"), JSON.stringify(big));
+    const t0 = performance.now();
+    expect(() => mayBeDue(NOW)).toThrow(/TIME_MCP_MAX_STATE_BYTES/);
+    expect(performance.now() - t0).toBeLessThan(5000);
+  });
+  it("a 20 MB file below the limit: answers within a few seconds", () => {
+    const big = { timers: {} as Record<string, unknown>, alarms: {}, pad: "x".repeat(20 * 1024 * 1024) };
     writeFileSync(join(tmp, "state.json"), JSON.stringify(big));
     const t0 = performance.now();
     expect(mayBeDue(NOW)).toBe(false);
