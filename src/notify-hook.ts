@@ -1,68 +1,43 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DateTime } from "luxon";
-import { loadState, pruneFinished, withState } from "./state.js";
-import { printable } from "./text.js";
-import type { State } from "./state.js";
+import { retentionSettings } from "./settings.js";
+import { markOf, mirrorPath, readHead, readText, setting, stateDir, type Doc } from "./store.js";
 
-export function formatSeconds(s: number): string {
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
-}
+const isObject = (v: unknown): v is Doc => !!v && typeof v === "object" && !Array.isArray(v);
 
-// Labels and ids come from the state file; printable() keeps each on one line.
-function labelPart(label: string | null | undefined): string {
-  return label ? ` '${printable(label)}'` : "";
-}
-
-/** The most records one prompt shows (TIME_MCP_HOOK_MAX_LINES; default 20, 1 to 1000). */
-const MAX_LINES = { def: 20, min: 1, max: 1000 };
-
-export function maxLines(): number {
-  const n = Number(process.env.TIME_MCP_HOOK_MAX_LINES?.trim() || NaN);
-  if (!Number.isFinite(n) || n < 1) return MAX_LINES.def;
-  return Math.min(MAX_LINES.max, Math.floor(n));
+/** True when a record of `map` is due: not cancelled or notified, its time passed, and inside the retention period. */
+function anyDue(map: unknown, field: string, now: number, oldest: number): boolean {
+  if (!isObject(map)) return false;
+  for (const rec of Object.values(map)) {
+    if (!isObject(rec) || rec.cancelled_at || rec.notified_at) continue;
+    const at = typeof rec[field] === "string" ? Date.parse(rec[field]) : NaN;
+    if (Number.isNaN(at)) return true; // an unusual form: the full step decides
+    if (at <= now && at >= oldest) return true;
+  }
+  return false;
 }
 
 /**
- * Mark due timers and alarms as notified and return one line for each. At most
- * maxLines() records are shown and marked; a last line counts the others, and
- * the next prompt shows them.
+ * A cheap look without luxon or zod. True when a timer or alarm may be due, or
+ * when a file does not parse (the full step then decides). A false answer is
+ * exact for records that the full step accepts.
  */
-export function collectNotifications(state: State, now: DateTime): { lines: string[]; state: State } {
-  const lines: string[] = [];
-  const nowIso = now.toISO() ?? "";
-  const limit = maxLines();
-  let more = 0;
-
-  const due: Array<{ record: { notified_at?: string | null }; line: string }> = [];
-  for (const [timerId, record] of Object.entries(state.timers)) {
-    if (record.cancelled_at || record.notified_at) continue;
-    const expiresAt = DateTime.fromISO(record.expires_at);
-    if (!expiresAt.isValid || now < expiresAt) continue; // loadState never gives an invalid one
-    const ago = formatSeconds(Math.floor(now.diff(expiresAt, "seconds").seconds));
-    due.push({ record, line: `\u{1F514} Timer${labelPart(record.label)} (${printable(timerId)}) expired ${ago} ago` });
+export function mayBeDue(now: number): boolean {
+  const dir = stateDir();
+  const docs: unknown[] = [];
+  const head = readHead(dir);
+  if (head) docs.push(head.doc);
+  const raw = readText(mirrorPath(dir));
+  if (raw !== null) {
+    let mirror: unknown;
+    try { mirror = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw); } catch { return true; }
+    // A copy with the mark repeats a revision; without the mark (or without revisions) it adds records.
+    if (!head || !markOf(mirror)) docs.push(mirror);
   }
-  for (const [alarmId, record] of Object.entries(state.alarms)) {
-    if (record.cancelled_at || record.notified_at) continue;
-    const firesAt = DateTime.fromISO(record.fires_at);
-    if (!firesAt.isValid || now < firesAt) continue;
-    const ago = formatSeconds(Math.floor(now.diff(firesAt, "seconds").seconds));
-    due.push({ record, line: `\u{1F514} Alarm${labelPart(record.label)} (${printable(alarmId)}) fired ${ago} ago` });
-  }
-  for (const { record, line } of due) {
-    if (lines.length >= limit) { more++; continue; }
-    lines.push(line);
-    record.notified_at = nowIso;
-  }
-  if (more > 0) lines.push(`\u{1F514} ${more} more due; they show on the next prompt`);
-
-  return { lines, state };
+  const oldest = now - retentionSettings().retentionDays * 86_400_000;
+  return docs.some((d) => !isObject(d) || anyDue(d.timers, "expires_at", now, oldest) || anyDue(d.alarms, "fires_at", now, oldest));
 }
-
 async function readStdin(): Promise<void> {
   return new Promise((resolve) => {
     process.stdin.on("data", () => {});
@@ -75,22 +50,15 @@ async function readStdin(): Promise<void> {
 
 async function main(): Promise<number> {
   try { await readStdin(); } catch { /* ignore */ }
-
-  // The same lock as the server: a notification is marked and saved in one step.
-  // On any error (lock timeout, read or save failure) the hook prints nothing and
-  // the next prompt tries again.
+  // With nothing due, the hook reads the newest revision, writes nothing and
+  // loads no large package. On any error, or when other writers win until
+  // TIME_MCP_HOOK_TIMEOUT_MS, it prints nothing: nothing was marked, so the
+  // records stay due and the next prompt shows them.
   let lines: string[];
   try {
-    // A read-only look first: with nothing due, the hook takes no lock and writes nothing.
-    // The look applies the same retention rule as the locked step, so a record
-    // that the step would remove does not make the hook take the lock.
-    const peek = await loadState();
-    pruneFinished(peek, Date.now());
-    if (collectNotifications(peek, DateTime.utc()).lines.length === 0) return 0;
-    lines = await withState(
-      (s) => collectNotifications(s, DateTime.utc()).lines,
-      { saveIf: (found) => found.length > 0 },
-    );
+    if (!mayBeDue(Date.now())) return 0;
+    const { notifyDue } = await import("./notify-step.js");
+    lines = await notifyDue(setting("TIME_MCP_HOOK_TIMEOUT_MS"));
   } catch {
     return 0;
   }

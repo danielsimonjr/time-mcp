@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from "bun:test";
 import { DateTime } from "luxon";
-import { collectNotifications } from "../src/notify-hook.js";
+import { collectNotifications } from "../src/notify-step.js";
 import { acceptLabel, printable, MAX_LABEL_LENGTH } from "../src/text.js";
 import type { State } from "../src/state.js";
 

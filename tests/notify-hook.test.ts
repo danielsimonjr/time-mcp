@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { DateTime } from "luxon";
-import { collectNotifications, formatSeconds } from "../src/notify-hook.js";
+import { collectNotifications, formatSeconds } from "../src/notify-step.js";
 import type { State } from "../src/state.js";
 
 describe("formatSeconds", () => {

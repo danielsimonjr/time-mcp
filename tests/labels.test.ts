@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DateTime } from "luxon";
 import { HANDLERS } from "../src/tools.js";
-import { collectNotifications } from "../src/notify-hook.js";
+import { collectNotifications } from "../src/notify-step.js";
 import type { State } from "../src/state.js";
 
 let tmp: string;
