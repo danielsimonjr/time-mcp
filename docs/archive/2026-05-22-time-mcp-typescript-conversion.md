@@ -1,3 +1,5 @@
+> Archived 2026-12-28: completed (evidence: task commits d3faca9 through 3899307; released as 0.2.0).
+
 # time-mcp TypeScript Conversion Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -8,7 +10,7 @@
 
 **Tech Stack:** Node 24, TypeScript ES2022 target Node16 modules, `@modelcontextprotocol/sdk` v1.x, `luxon` v3, `chrono-node` v2, `zod` v4 (handler-side arg validation), vitest v4, plain `tsc` build.
 
-**Spec:** `docs/superpowers/specs/2026-05-22-time-mcp-typescript-conversion-design.md`
+**Spec:** `docs/archive/2026-05-22-time-mcp-typescript-conversion-design.md`
 
 ---
 

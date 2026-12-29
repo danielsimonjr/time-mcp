@@ -1,3 +1,5 @@
+> Archived 2026-12-28: completed (evidence: d3faca9 through 3899307; released as 0.2.0).
+
 # time-mcp → TypeScript SDK conversion — Design
 
 **Date:** 2026-05-22
