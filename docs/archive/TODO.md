@@ -1,3 +1,5 @@
+> Archived 2026-12-28: completed (evidence: PRs #46, #47, #48, #50 shipped in v0.6.0 and v0.6.1).
+
 # TODO
 
 - [x] Fix the confirmed defects S1, S2 and D1 to D15 and the real unconfirmed items (branch fix/defects-before-freeze) - done: fixed on the branch, version 0.6.0
